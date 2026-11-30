@@ -419,6 +419,22 @@ def prune(
         console.print(f"  [cyan]{cmd}[/]")
     console.print("[dim]then one unpruned pass for legacy/service accounts the policy does not govern.[/]")
 
+    mode_str = str(mode) if mode is not None else "<mode>"
+    base_src = str(wordlist) if wordlist is not None else "<wordlist>"
+    console.print(
+        "\n[bold]Or faithfully in one streaming pipe (hashcat resolves the full rule language, "
+        "no partition files):[/]"
+    )
+    console.print(
+        f"  [cyan]hashcat --stdout {base_src} -r {rules} | "
+        f"smartcrack prune-filter --policy {policy} | "
+        f"hashcat -m {mode_str} -a 0 {hash_file}[/]"
+    )
+    console.print(
+        "[dim]use the pipe for real rule files (dive, d3ad0ne, OneRule): it prunes the full "
+        "keyspace in constant memory, where the partition files above resolve only the simple rules.[/]"
+    )
+
     from smartcrack.run_log import log_run
 
     log_run({
@@ -429,6 +445,44 @@ def prune(
         "pruned_fraction": round(plan.pruned_fraction, 4),
         "partitions": len(plan.partitions),
     })
+
+
+@app.command(name="prune-filter")
+def prune_filter(
+    policy: str = typer.Option(..., "--policy", help="Enforced policy: '<minlen>[:uld|:Nof4]', e.g. 8:3of4"),
+) -> None:
+    """Streaming policy filter: keep only stdin candidates that could satisfy the policy.
+
+    This is the faithful pruner. Put it between hashcat's own candidate engine and hashcat, so
+    hashcat generates the dict+rules candidates (every operator resolved by hashcat, not
+    re-implemented), SmartCrack drops the ones the policy makes impossible, and the survivors hash
+    on the GPU:
+
+      hashcat --stdout rockyou.txt -r dive.rule | smartcrack prune-filter --policy 8:3of4 | hashcat -m 3200 hashes.txt
+
+    It runs in constant memory at any scale and is zero-loss: a candidate is dropped only when it
+    provably violates the policy. On a slow or salted hash that is GPU time not spent on guaranteed
+    misses.
+    """
+    import sys
+
+    from smartcrack.policyprune import filter_stream, parse_policy
+
+    try:
+        pol = parse_policy(policy)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        raise typer.Exit(code=1) from None
+
+    try:
+        sys.stdout.writelines(filter_stream(sys.stdin, pol))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Downstream (hashcat) closed the pipe, e.g. it found every hash. Exit quietly.
+        try:
+            sys.stdout.close()
+        except BrokenPipeError:
+            pass
 
 
 @app.command()

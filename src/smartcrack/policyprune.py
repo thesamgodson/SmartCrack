@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,7 +35,13 @@ _ALL_CLASSES = frozenset(_CLASS_LETTER.values())
 
 
 def char_classes(text: str) -> frozenset[str]:
-    """The character classes present in a string: lower, upper, digit, special."""
+    """The Windows password-complexity categories present in a string.
+
+    Windows counts FIVE categories (Passfilt.dll): lower, upper, digit, special (non-alphanumeric),
+    and ``other`` for alphabetic characters that are neither upper nor lower case (many CJK, Thai and
+    other scripts). Classifying a caseless letter as its own category, not as ``special``, is what
+    stops a candidate that meets the policy through that category from being wrongly pruned.
+    """
     found: set[str] = set()
     for ch in text:
         if ch.isdigit():
@@ -44,17 +50,32 @@ def char_classes(text: str) -> frozenset[str]:
             found.add("lower")
         elif ch.isupper():
             found.add("upper")
+        elif ch.isalpha():
+            found.add("other")  # caseless alphabetic: the fifth Windows category
         else:
             found.add("special")
     return frozenset(found)
+
+
+def policy_len(candidate: str) -> int:
+    """Length as a Windows DC counts it: UTF-16 code units (an astral character counts as two).
+
+    This is never fewer than the code-point count, so a candidate is never pruned as "too short"
+    when the domain controller would accept its length. For ASCII (almost every candidate) it equals
+    ``len``, so the fast path pays nothing.
+    """
+    if candidate.isascii():
+        return len(candidate)
+    return len(candidate.encode("utf-16-le")) // 2
 
 
 @dataclass(frozen=True)
 class Policy:
     """An enforced password policy: minimum length, required classes, and a minimum class count.
 
-    ``min_class_count`` expresses the Windows "N of 4 categories" rule; ``required`` expresses a
-    policy that names specific classes. A candidate must satisfy both.
+    ``min_class_count`` expresses the Windows "N of 5 categories" complexity rule (counting the
+    caseless-alphabetic category); ``required`` expresses a policy that names specific classes. A
+    candidate must satisfy both. Length is counted in UTF-16 code units, as a DC does.
     """
 
     min_len: int
@@ -62,7 +83,7 @@ class Policy:
     min_class_count: int
 
     def satisfied_by(self, candidate: str) -> bool:
-        if len(candidate) < self.min_len:
+        if policy_len(candidate) < self.min_len:
             return False
         classes = char_classes(candidate)
         if not self.required <= classes:
@@ -75,15 +96,95 @@ class Policy:
             cls = "".join(sorted(k for k, v in _CLASS_LETTER.items() if v in self.required))
             return f"len>={self.min_len}, classes={cls}"
         if self.min_class_count:
-            return f"len>={self.min_len}, {self.min_class_count} of 4 classes"
+            return f"len>={self.min_len}, {self.min_class_count} of 5 categories"
         return f"len>={self.min_len}"
+
+    def predicate(self) -> Callable[[str], bool]:
+        """A fast closure that decides ``satisfied_by`` for one candidate, for the streaming filter.
+
+        It is exactly equivalent to :meth:`satisfied_by` (same five-category Unicode classification,
+        same UTF-16 length, same required-class and class-count checks), but hoists the policy out of
+        the hot loop and exits as soon as all five categories are seen.
+        ``test_predicate_matches_satisfied_by`` fuzzes the two against each other, including caseless
+        and astral characters, so the fast path can never drift from the reference.
+        """
+        min_len = self.min_len
+        need_lower = "lower" in self.required
+        need_upper = "upper" in self.required
+        need_digit = "digit" in self.required
+        need_special = "special" in self.required
+        min_count = self.min_class_count
+
+        def ok(candidate: str) -> bool:
+            n = len(candidate) if candidate.isascii() else len(candidate.encode("utf-16-le")) // 2
+            if n < min_len:
+                return False
+            has_lower = has_upper = has_digit = has_special = has_other = False
+            for ch in candidate:
+                if ch.isdigit():
+                    has_digit = True
+                elif ch.islower():
+                    has_lower = True
+                elif ch.isupper():
+                    has_upper = True
+                elif ch.isalpha():
+                    has_other = True
+                else:
+                    has_special = True
+                if has_lower and has_upper and has_digit and has_special and has_other:
+                    break
+            if (need_lower and not has_lower) or (need_upper and not has_upper):
+                return False
+            if (need_digit and not has_digit) or (need_special and not has_special):
+                return False
+            return has_lower + has_upper + has_digit + has_special + has_other >= min_count
+
+        return ok
+
+
+def _decoded_candidate(stripped: str) -> str | None:
+    """The real candidate text to judge a policy against, or None to keep it unconditionally.
+
+    hashcat emits ``$HEX[...]`` for candidates that contain bytes it will not print raw (control
+    characters, non-ASCII, leading or trailing whitespace), and decodes that wrapper back to the
+    real candidate when it reads the line again. So the policy must be judged on the decoded bytes,
+    not the literal ``$HEX[...]`` text (which always carries ``$``, ``[``, ``H/E/X`` and hex digits
+    and would otherwise be misjudged, breaking zero-loss). If the wrapped bytes are not valid UTF-8
+    the candidate is non-text and cannot be proven to violate a text policy, so it is kept.
+    """
+    if stripped.startswith("$HEX[") and stripped.endswith("]"):
+        inner = stripped[5:-1]
+        try:
+            return bytes.fromhex(inner).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None  # malformed or binary: keep, never drop what we cannot read
+    return stripped
+
+
+def filter_stream(lines: Iterable[str], policy: Policy) -> Iterator[str]:
+    """Yield only the candidate lines that satisfy ``policy``, preserving order.
+
+    This is the faithful pruner: it is fed the candidate stream hashcat's own engine produces
+    (``hashcat --stdout wordlist -r rules``), so every operator in the rule file is resolved by
+    hashcat, not re-implemented here. It keeps the line exactly as received (including its newline
+    and any ``$HEX[...]`` wrapper, which hashcat decodes downstream) and runs in constant memory, so
+    it drops into a hashcat pipeline at any scale. Zero-loss by construction: a line is dropped only
+    when its real (decoded) candidate provably violates the policy.
+    """
+    keep = policy.predicate()
+    for line in lines:
+        text = _decoded_candidate(line.rstrip("\n"))
+        if text is None or keep(text):
+            yield line
 
 
 def parse_policy(spec: str) -> Policy:
     """Parse a policy spec: ``"<minlen>"``, ``"<minlen>:uld"`` or ``"<minlen>:3of4"``.
 
-    Letters map l=lower, u=upper, d=digit, s=special. ``Nof4`` requires any N of the four classes
-    (the common Active Directory default is ``8:3of4``).
+    Letters map l=lower, u=upper, d=digit, s=special. ``NofM`` requires any N of the Windows
+    complexity categories (the common Active Directory default is ``8:3of4``). ``of4`` and ``of5``
+    are accepted and treated the same: N distinct categories, counting the fifth caseless-alphabetic
+    category, so a candidate that meets the policy through it is never pruned.
     """
     parts = spec.split(":", 1)
     try:
@@ -96,15 +197,15 @@ def parse_policy(spec: str) -> Policy:
     min_count = 0
     if len(parts) == 2 and parts[1].strip():
         token = parts[1].strip().lower()
-        match = re.fullmatch(r"(\d+)of4", token)
+        match = re.fullmatch(r"(\d+)of[45]", token)
         if match:
             min_count = int(match.group(1))
-            if not 0 <= min_count <= 4:
-                raise ValueError("class count must be between 0 and 4")
+            if not 0 <= min_count <= 5:
+                raise ValueError("class count must be between 0 and 5")
         else:
             for ch in token:
                 if ch not in _CLASS_LETTER:
-                    raise ValueError(f"unknown class letter {ch!r}; use l, u, d, s or 'Nof4'")
+                    raise ValueError(f"unknown class letter {ch!r}; use l, u, d, s or 'NofM'")
                 required.add(_CLASS_LETTER[ch])
             min_count = len(required)
     return Policy(min_len, frozenset(required), min_count)

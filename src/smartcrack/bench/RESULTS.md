@@ -47,12 +47,79 @@ on a slow hash, for the same cracks. The only cracks at risk are legacy or servi
 policy does not govern, so `prune` emits the compliant sub-attacks and tells you to run one unpruned
 pass for those.
 
-**Honest bounds.** On a FAST hash (NTLM, raw MD5) the saving is real but rarely the bottleneck, a
-stock run finishes in seconds anyway; the value is on slow or salted hashes. Against a rule file
-whose operators this engine cannot fully resolve (much of OneRule), the pruner keeps those rules
-unconditionally, so the cut is smaller than on the fully-resolved stock set but still lossless;
-faithful OneRule-scale pruning wants `hashcat --stdout` to expand candidates first. The edge is a
-logical guarantee, measured, not a learned-habit estimate.
+## Now measured on real hardware: full rule language, real bcrypt, real wall-clock
+
+The proof above is GPU-free and uses the simple stock rule set (the Python engine resolves it
+exactly). With hashcat installed, the pruner runs faithfully against the FULL rule language by letting
+hashcat's own engine expand the candidates, and drops into the pipeline at any scale:
+
+    hashcat --stdout rockyou.txt -r dive.rule | smartcrack prune-filter --policy 8:3of4 | hashcat -m 3200 hashes.txt
+
+hashcat generates every candidate (every operator resolved by hashcat, nothing re-implemented),
+`prune-filter` drops the policy-impossible ones in constant memory (decoding hashcat's `$HEX[...]`
+wrapper first, and counting the Windows five complexity categories and UTF-16 length as a domain
+controller does), and the survivors hash on the GPU.
+
+**Faithful pruned fraction** (hashcat `dive.rule`, 98,676 rules; 5,000 frequency-ordered rockyou base
+words = 493,350,000 candidates; counts from hashcat's own engine):
+
+| policy | candidates kept | pruned |
+|---|---|---|
+| len>=8, upper+lower+digit (`8:uld`) | 30,534,255 | 93.8% |
+| len>=8, 3 of the complexity categories (`8:3of4`) | 43,152,664 | 91.3% |
+| len>=8, upper+lower+digit+special (`8:ulds`) | 13,419,693 | 97.3% |
+
+**Length versus class (what is genuinely the filter's contribution).** A fair challenge is that much
+of the prune is just length, which looks cheap. Decomposing the `8:3of4` cut on the same 493M
+candidates: length alone (minlen 8) prunes 44.2%, and the class requirement prunes a further 47.1% on
+top, for the 91.3% total. So the class-aware half is the larger half, not a sliver. And the length
+half is not replicable by pre-filtering the base wordlist (`awk 'length>=8'`): `dive.rule` both
+lengthens (append) and shortens (truncate) words, so a length-5 base can become a valid length-10
+candidate and a length-10 base can truncate below 8. Only a POST-rule filter gets length right, which
+is exactly what runs here.
+
+**Measured wall-clock on real bcrypt** (hashcat `-m 3200`, cost 5, Apple M4 Max GPU, 6269 H/s),
+native `hashcat -a 0 base -r dive.rule` (rules amplified on the GPU) versus the pruned pipe, both run
+to exhaustion on a hash that never cracks (the real slow-hash grind), 20 base words x `dive.rule` =
+1,973,400 candidates:
+
+| run | candidates hashed | wall-clock | GPU rate |
+|---|---|---|---|
+| native, rules on GPU | 1,973,400 | 359s | 6139 H/s |
+| pruned pipe | 81,520 | 52s | 5882 H/s |
+
+The pruned pipe is about 7x faster wall-clock (hashing time alone 321s to 14s, 96% less), at the same
+GPU rate. That last column matters: hashcat applies rules on the GPU as an amplifier, so a reasonable
+fear is that piping a pre-expanded dict loses that and runs slower. It does not, on a slow hash: the
+GPU is the bottleneck (6269 H/s consumes candidates far slower than the filter emits them, ~2.6M/s),
+so fewer candidates is simply less time. At a realistic bcrypt cost of 10-12 the GPU is 32 to 128x
+slower still, so the ~20 GPU-hours saved per 5,000-word slice at cost 5 becomes hundreds to thousands.
+
+Zero-loss holds here too: the end-to-end run cracked 3 of 3 seeded in-policy passwords through the
+pruned pipe, and the filter is proven against a reference (`test_predicate_matches_satisfied_by`,
+fuzzed with caseless and astral characters) to drop a candidate only when its decoded form provably
+violates the policy.
+
+**Prior art, honestly.** The composition is not new: `pw-inspector` (THC-Hydra, ~2010) already filters
+a candidate stream by length and class (`pw-inspector -m 8 -c 3 -l -u -n`), so
+`hashcat --stdout ... | pw-inspector ...` is the same shape. What `prune-filter` adds is correctness
+that matters on a real engagement: it decodes hashcat's `$HEX[...]` wrapper (pw-inspector judges the
+literal `$HEX[...]` text and so mis-rates every hex-wrapped candidate), it counts the fifth Windows
+complexity category (caseless-alphabetic scripts) so it never prunes a candidate a real DC would
+accept, and it counts length in UTF-16 code units. It also does what hashcat cannot natively: reject
+rules run CPU-side only with `-j/-k` in attack modes 1/6/7, never with `-r`, and cannot express "k of
+n classes"; there is no post-rule length filter in `-a 0`. So a correct policy filter for the
+dict+rules keyspace has a real, if narrow, place.
+
+**Honest bounds.** On a FAST hash (NTLM, raw MD5) the saving is rarely the bottleneck, and piping a
+pre-expanded dict there IS much slower than on-GPU rules (the amplifier matters once the GPU outpaces
+host feeding), so keep native `-a 0 -r` there; pruning is for slow or salted hashes. For a production
+run prefer materialising the survivors to a file (`... | prune-filter ... > survivors.txt`, then
+`hashcat -a 0 survivors.txt`) to keep `--restore`, progress and hash-removal. Run one unpruned pass
+for legacy, service and pre-policy accounts the policy does not govern. The genuinely novel next step
+is upstream: statically drop the rules whose output provably cannot satisfy the policy before
+expansion, keeping the GPU amplifier intact (see `docs/v2-plan.md`). The edge is a logical guarantee,
+now measured on real hardware, not a learned-habit estimate.
 
 ---
 

@@ -9,15 +9,18 @@ A hashcat attack-planner for authorised work (pentest, red team, CTF). Its core 
 
 ## The edge: prune the keyspace the policy makes impossible
 
-On a slow or salted hash (bcrypt, NetNTLMv2, Kerberos, WPA, KeePass, Office) every candidate costs real GPU time, and a `hashcat -a 0` dict+rules attack has no way to skip the candidates the target's password policy makes impossible: too short, or missing a required character class. Give `smartcrack prune` the rule file you already run and the enforced policy (from `net accounts` or the GPO) and it splits the attack into policy-compliant sub-attacks, dropping only candidates it can PROVE violate the policy.
+On a slow or salted hash (bcrypt, NetNTLMv2, Kerberos, WPA, KeePass, Office) every candidate costs real GPU time, and a `hashcat -a 0` dict+rules attack has no way to skip the candidates the target's password policy makes impossible: too short, or missing a required character class. `smartcrack prune-filter` is a streaming stage you drop into the hashcat pipeline, so hashcat's own engine generates the candidates (the full rule language, nothing re-implemented), SmartCrack removes the policy-impossible ones in constant memory, and the survivors hash on the GPU:
 
 ```bash
-# Prune a dict+rules attack to an 8-char, 3-of-4-classes policy, for a bcrypt target
-smartcrack prune --rules OneRule.rule --wordlist rockyou.txt --policy 8:3of4 -t bcrypt -o pruned/
-#   -> pruned/prune_00.txt + prune_00.rule ...  (policy-compliant sub-attacks + the ready hashcat commands)
+# Prune a dict+rules attack to the enforced policy, for a bcrypt target
+hashcat --stdout rockyou.txt -r dive.rule | smartcrack prune-filter --policy 8:3of4 | hashcat -m 3200 hashes.txt
 ```
 
-**Measured, on real data (`smartcrack bench prune`):** against an 8-char upper+lower+digit policy, 76.4% of a rockyou-times-stock-rules attack cannot satisfy the policy and is pruned, with zero in-policy cracks lost (96.8% at +special). On a slow hash that is 76% less GPU time for the same cracks. It is a logical guarantee, not a learned-habit estimate, so unlike rule synthesis from cracks it holds on the hard still-open remainder of an engagement, where learned habits do not (`smartcrack bench policy --split difficulty` shows that collapse). Zero-loss by construction; keep one unpruned pass for legacy and service accounts the policy does not govern. Full method and bounds in `src/smartcrack/bench/RESULTS.md`.
+**Measured on real hardware.** Native `hashcat -a 0 base -r dive.rule` versus the pruned pipe, both run to exhaustion on real bcrypt (Apple M4 Max GPU): the pruned pipe hashes 81,520 candidates instead of 1,973,400 and finishes in **52s instead of 359s (about 7x faster), at the same GPU rate** (5882 vs 6139 H/s), zero in-policy cracks lost. Against hashcat's own `dive.rule` (98,676 rules), **91 to 97% of the keyspace** cannot satisfy a typical policy and is pruned. Because it drops only candidates it can PROVE violate the policy, the saving holds on the hard still-open remainder of an engagement, where learned-habit tricks collapse (`smartcrack bench policy --split difficulty` shows that collapse).
+
+Zero-loss by construction: it decodes hashcat's `$HEX[...]` wrapper and counts the Windows five complexity categories and UTF-16 length as a domain controller does, so it never prunes a candidate a real DC would accept. Keep one unpruned pass for legacy and service accounts the policy does not govern. Honest prior art: `pw-inspector` (THC-Hydra) does the same length-and-class filter shape since ~2010; `prune-filter` is the version that gets `$HEX`, Unicode and the fifth category right. Full method, numbers and bounds in `src/smartcrack/bench/RESULTS.md`.
+
+`smartcrack prune` (the planner) prints this pipe for your rule file and policy, and also writes offline sub-attack files for environments without hashcat.
 
 ## The profile side
 

@@ -64,6 +64,31 @@ converged on policy pruning; it is the one idea that survives the difficulty-spl
   `write_plan`. `prune` command (auth-gated, run-logged). `bench prune` proof.
 - [x] `bench policy --split difficulty|random` makes the collapse permanently auditable in-repo.
 
+### Faithful pruner + GPU-time proof (1 Dec 2026)
+
+A destroyer stress-test (prior art, methodology) and a real hashcat run (hashcat 8.1.0 installed)
+turned the candidate-count claim into a measured hardware result and fixed a real bug.
+
+- [x] `prune-filter`: a streaming constant-memory stage for the hashcat pipeline
+  (`hashcat --stdout wl -r dive.rule | smartcrack prune-filter --policy 8:3of4 | hashcat -m 3200 h`).
+  hashcat's own engine expands the FULL rule language (kills the old "under-prunes OneRule/dive"
+  caveat), `filter_stream`/`Policy.predicate` drop the impossible ones. `$HEX[...]` is decoded before
+  the policy check.
+- [x] Correctness fix (was a zero-loss bug): Windows complexity is 3 of FIVE categories; the fifth is
+  caseless-alphabetic (CJK etc.). `char_classes` now has an `other` category and length is counted in
+  UTF-16 code units, so a candidate a real DC accepts via the fifth category is never pruned. Pinned by
+  `test_caseless_category_...` and the fuzzed `test_predicate_matches_satisfied_by`.
+- [x] Measured: real bcrypt (M4 Max, 6269 H/s cost5), native on-GPU rules vs pruned pipe, both
+  exhausting: 359s -> 52s (~7x) at the same GPU rate (amplifier objection empirically refuted on slow
+  hashes); dive.rule prunes 91-97%; length 44% vs class-marginal 47% at 8:3of4. In `bench/RESULTS.md`.
+- [x] Prior art owned: `pw-inspector` (THC-Hydra, ~2010) does the length+class filter shape;
+  `prune-filter`'s daylight is `$HEX` decode, Unicode/UTF-16, and the fifth Windows category.
+- [ ] Next (the genuinely novel planner edge): static ruleset analysis. Drop or deprioritise the rules
+  whose output provably cannot satisfy the policy BEFORE expansion (e.g. under min-len 8, rules that
+  only truncate; under a class requirement, rules that can never add it), then run hashcat natively on
+  the surviving rules with the GPU amplifier and `--restore` intact. Must stay sound (never drop a rule
+  that could ever help). Neither pw-inspector nor hashcat does this.
+
 **Deprecated and DELETED in the v2 rebuild (30 Nov 2026):** the Python crack loop as the product (`cracker`,
 `orchestrator`, the `smart`/`crack`/`batch` commands, `session`, `telemetry`), the 42 Python hashers
 (`hashers`; hash ID in `hash_id` is kept), the Python candidate generators that fed the crack loop

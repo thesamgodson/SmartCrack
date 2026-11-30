@@ -17,6 +17,7 @@ from smartcrack.plugins.rule_parser import apply_hashcat_rule
 from smartcrack.policyprune import (
     Policy,
     char_classes,
+    filter_stream,
     parse_policy,
     prune_attack,
     rule_is_resolvable,
@@ -29,6 +30,12 @@ class TestCharClasses:
         assert char_classes("aA1!") == frozenset({"lower", "upper", "digit", "special"})
         assert char_classes("abc") == frozenset({"lower"})
         assert char_classes("") == frozenset()
+
+    def test_caseless_alphabetic_is_its_own_category(self) -> None:
+        # Hiragana 'a' is alphabetic but neither upper nor lower: the fifth Windows category, not
+        # 'special'. Mapping it to 'special' would undercount classes and prune a valid candidate.
+        assert char_classes("あ") == frozenset({"other"})
+        assert char_classes("あ!") == frozenset({"other", "special"})
 
 
 class TestParsePolicy:
@@ -43,6 +50,9 @@ class TestParsePolicy:
         assert pol.min_len == 10
         assert pol.required == frozenset()
         assert pol.min_class_count == 3
+
+    def test_n_of_five_is_accepted(self) -> None:
+        assert parse_policy("8:3of5").min_class_count == 3
 
     def test_length_only(self) -> None:
         pol = parse_policy("12")
@@ -68,6 +78,17 @@ class TestPolicySatisfiedBy:
         pol = parse_policy("8:3of4")
         assert pol.satisfied_by("Summer24")  # upper+lower+digit = 3
         assert not pol.satisfied_by("summer24")  # only 2 classes
+
+    def test_caseless_category_counts_so_valid_candidate_is_not_pruned(self) -> None:
+        # Windows counts 3 of FIVE categories; a caseless letter is the fifth. A candidate meeting
+        # the policy via caseless + digit + special must be kept, or the zero-loss guarantee breaks.
+        pol = parse_policy("8:3of4")
+        assert pol.satisfied_by("ああ12345!")  # other + digit + special = 3 categories, len 8
+
+    def test_length_counts_utf16_code_units(self) -> None:
+        # An astral character is two UTF-16 code units, as a DC counts length; never pruned as short.
+        pol = parse_policy("8")
+        assert pol.satisfied_by("\U0001f600" * 4)  # 4 code points = 8 UTF-16 code units
 
 
 class TestRuleIsResolvable:
@@ -177,6 +198,71 @@ class TestPruneCommand:
             ["prune", "--rules", str(rules), "--policy", "8:zzz",
              "--wordlist", str(words), "--authorized"],
         )
+        assert result.exit_code == 1
+
+
+class TestPredicateAndFilterStream:
+    """The streaming fast path must never drift from the reference satisfied_by."""
+
+    def test_predicate_matches_satisfied_by_on_fuzz(self) -> None:
+        import random
+
+        # lower, upper, digit, special, space, unicode lower/digit, caseless letter, astral emoji
+        alphabet = "abcXYZ019!@_ eé5٣あ\U0001f600"
+        rng = random.Random(1234)
+        policies = [parse_policy(s) for s in ("8:uld", "8:ulds", "8:3of4", "10:2of4", "12", "6:ud")]
+        cases = [""] + [
+            "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 14))) for _ in range(4000)
+        ]
+        for pol in policies:
+            keep = pol.predicate()
+            for c in cases:
+                assert keep(c) == pol.satisfied_by(c), (pol.label, repr(c))
+
+    def test_filter_stream_keeps_only_compliant_and_preserves_order(self) -> None:
+        pol = parse_policy("8:uld")
+        lines = ["Summer2024!\n", "summer\n", "Winter2023\n", "short1A\n", "Password12\n"]
+        kept = list(filter_stream(lines, pol))
+        # order preserved, newlines intact
+        assert kept == ["Summer2024!\n", "Winter2023\n", "Password12\n"]
+
+    def test_filter_stream_decodes_hex_wrapped_candidates(self) -> None:
+        # hashcat emits $HEX[...] for candidates with bytes it will not print raw, and decodes it
+        # downstream. The policy must be judged on the decoded candidate, not the literal $HEX text.
+        pol = parse_policy("8:uld")
+        compliant = "Abcdeé123"  # 9 chars, upper+lower(incl. e-acute)+digit: satisfies 8:uld
+        hexline = "$HEX[" + compliant.encode("utf-8").hex() + "]\n"
+        tooshort = "$HEX[" + b"12345\x1b".hex() + "]\n"  # decodes to 6 chars, 2 classes
+        binary = "$HEX[ff]\n"  # not valid UTF-8: kept, never dropped
+
+        kept = list(filter_stream([hexline, tooshort, binary], pol))
+
+        assert hexline in kept  # compliant decoded candidate is kept
+        assert tooshort not in kept  # decoded candidate violates the policy, so dropped
+        assert binary in kept  # undecodable binary cannot be proven to violate: kept (zero-loss)
+
+    def test_filter_stream_is_zero_loss_vs_satisfied_by(self) -> None:
+        pol = parse_policy("8:3of4")
+        lines = [f"cand{i}X9!\n" if i % 2 else f"no{i}\n" for i in range(50)]
+        kept = set(filter_stream(lines, pol))
+        expected = {ln for ln in lines if pol.satisfied_by(ln.rstrip("\n"))}
+        assert kept == expected
+
+
+class TestPruneFilterCommand:
+    def test_prune_filter_keeps_compliant_and_is_quiet(self) -> None:
+        from smartcrack.cli import app
+
+        stdin = "Summer2024!\nsummer\nWinter2023\nab\nPassword12\n"
+        result = CliRunner().invoke(app, ["prune-filter", "--policy", "8:uld"], input=stdin)
+        assert result.exit_code == 0, result.stdout
+        # stdout is exactly the compliant candidates, nothing else (no banner).
+        assert result.stdout == "Summer2024!\nWinter2023\nPassword12\n"
+
+    def test_prune_filter_rejects_bad_policy(self) -> None:
+        from smartcrack.cli import app
+
+        result = CliRunner().invoke(app, ["prune-filter", "--policy", "8:zzz"], input="x\n")
         assert result.exit_code == 1
 
 
