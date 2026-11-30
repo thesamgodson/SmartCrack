@@ -113,27 +113,6 @@ runner = CliRunner()
 
 
 class TestHashcatCLI:
-    def test_smart_accepts_hashcat_mode_flag(self) -> None:
-        """Verify -m flag is recognized (even if hash is not found)."""
-        result = runner.invoke(app, [
-            "smart",
-            "-H", "5f4dcc3b5aa765d61d8327deb882cf99",
-            "-m", "0",
-            "--rules", "none",
-        ])
-        # Should not error on unknown flag
-        assert result.exit_code == 0 or "Cracked" in result.output or "Not found" in result.output
-
-    def test_smart_hashcat_mode_sets_correct_type(self) -> None:
-        """Verify -m 0 resolves to MD5 in output."""
-        result = runner.invoke(app, [
-            "smart",
-            "-H", "5f4dcc3b5aa765d61d8327deb882cf99",
-            "-m", "0",
-            "--rules", "none",
-        ])
-        assert "MD5" in result.output
-
     def test_analyze_potfile_command(self, tmp_path: Path) -> None:
         """Verify analyze command reads potfile and produces output."""
         pot = tmp_path / "test.pot"
@@ -147,3 +126,62 @@ class TestHashcatCLI:
         ])
         assert result.exit_code == 0
         assert "password" in result.output.lower() or "entropy" in result.output.lower() or "analyzed" in result.output.lower()
+
+
+class TestModeForHashType:
+    def test_md5_maps_to_0(self) -> None:
+        from smartcrack.hashcat_compat import mode_for_hash_type
+        assert mode_for_hash_type(HashType.MD5) == 0
+
+    def test_ntlm_maps_to_1000(self) -> None:
+        from smartcrack.hashcat_compat import mode_for_hash_type
+        assert mode_for_hash_type(HashType.NTLM) == 1000
+
+    def test_bcrypt_maps_to_3200(self) -> None:
+        from smartcrack.hashcat_compat import mode_for_hash_type
+        assert mode_for_hash_type(HashType.BCRYPT) == 3200
+
+    def test_type_with_no_hashcat_mode_returns_none(self) -> None:
+        from smartcrack.hashcat_compat import mode_for_hash_type
+        # Argon2 has no hashcat mode in the table.
+        assert mode_for_hash_type(HashType.ARGON2) is None
+
+    def test_mode_round_trips(self) -> None:
+        from smartcrack.hashcat_compat import mode_for_hash_type, resolve_hashcat_mode
+        for mode in (0, 100, 1000, 3200, 1800):
+            assert mode_for_hash_type(resolve_hashcat_mode(mode)) == mode
+
+
+class TestRankCLI:
+    def test_rank_writes_wordlist_and_prints_hashcat_command(self, tmp_path: Path) -> None:
+        out = tmp_path / "ranked.txt"
+        result = runner.invoke(app, [
+            "rank",
+            "-o", str(out),
+            "-n", "100",
+            "-t", "md5",
+            "--authorized",
+            "--profile-name", "John",
+            "--profile-keywords", "arsenal,football",
+            "--profile-numbers", "1990",
+        ])
+        assert result.exit_code == 0, result.output
+        assert out.exists()
+        lines = out.read_text(encoding="utf-8").splitlines()
+        assert 0 < len(lines) <= 100
+        assert "hashcat -m 0 -a 0" in result.output
+
+    def test_rank_requires_a_profile(self, tmp_path: Path) -> None:
+        out = tmp_path / "ranked.txt"
+        result = runner.invoke(app, ["rank", "-o", str(out), "--authorized"])
+        assert result.exit_code == 1
+        assert "needs a target profile" in result.output
+
+    def test_rank_unknown_type_leaves_mode_placeholder(self, tmp_path: Path) -> None:
+        out = tmp_path / "ranked.txt"
+        result = runner.invoke(app, [
+            "rank", "-o", str(out), "-n", "50", "-t", "argon2", "--authorized",
+            "--profile-name", "John",
+        ])
+        assert result.exit_code == 0, result.output
+        assert "hashcat -m <mode> -a 0" in result.output

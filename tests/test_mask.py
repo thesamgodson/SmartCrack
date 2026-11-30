@@ -255,3 +255,64 @@ class TestGenerateAIMasks:
         config = LLMConfig(api_key="sk-test", model="gpt-4o")
         masks = generate_ai_masks(profile, config)
         assert masks == []
+
+
+class TestMasksFromProfile:
+    def _expanded(self):
+        from smartcrack.models import ExpandedProfile, MutationProfile
+
+        return ExpandedProfile(
+            names=("daniel",),
+            keywords_direct=("arsenal",),
+            keywords_cultural=("gunners",),
+            mutation_profile=MutationProfile(capitalization_style="capitalize"),
+        )
+
+    def test_emits_token_plus_digit_masks(self):
+        from smartcrack.mask import masks_from_profile
+
+        masks = masks_from_profile(self._expanded())
+        assert "Daniel?d?d?d?d" in masks
+        assert "Arsenal?d?d" in masks
+        # Four-digit (year) masks come before two-digit ones.
+        assert masks.index("Daniel?d?d?d?d") < masks.index("Daniel?d?d")
+
+    def test_masks_are_valid_hashcat_and_expand(self):
+        from smartcrack.mask import mask_candidates, masks_from_profile, parse_mask
+
+        for mask in masks_from_profile(self._expanded()):
+            assert parse_mask(mask)  # parses without error
+        # A 2-digit mask expands to exactly 100 candidates.
+        two_digit = next(m for m in masks_from_profile(self._expanded()) if m.endswith("?d?d") and "?d?d?d" not in m)
+        assert len(list(mask_candidates(two_digit))) == 100
+
+    def test_respects_limit(self):
+        from smartcrack.mask import masks_from_profile
+
+        assert len(masks_from_profile(self._expanded(), limit=3)) == 3
+
+    def test_skips_non_alnum_tokens(self):
+        from smartcrack.mask import masks_from_profile
+        from smartcrack.models import ExpandedProfile
+
+        masks = masks_from_profile(ExpandedProfile(names=("o'brien", "sam")))
+        assert all("'" not in m for m in masks)
+        assert any(m.startswith("Sam") or m.startswith("sam") for m in masks)
+
+
+def test_rank_masks_flag_writes_hcmask(tmp_path):
+    from typer.testing import CliRunner
+    from smartcrack.cli import app
+
+    runner = CliRunner()
+    out = tmp_path / "ranked.txt"
+    masks = tmp_path / "masks.hcmask"
+    result = runner.invoke(app, [
+        "rank", "-o", str(out), "-n", "100", "-t", "ntlm", "--authorized",
+        "--masks", str(masks), "--profile-name", "Daniel", "--profile-keywords", "arsenal",
+    ])
+    assert result.exit_code == 0, result.output
+    assert masks.exists()
+    lines = masks.read_text(encoding="utf-8").splitlines()
+    assert any(line.endswith("?d?d?d?d") for line in lines)
+    assert "hashcat -m 1000 -a 3" in result.output

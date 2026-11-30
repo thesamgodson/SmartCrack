@@ -70,6 +70,7 @@ class AttackPhase(Enum):
     RAINBOW = "rainbow"
     COMBO = "combo"
     EXPANDED_PROFILE = "expanded_profile"
+    ADAPTIVE = "adaptive"  # learned re-mangle from cracks already found in this run
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,27 @@ class MutationProfile:
 
 
 @dataclass(frozen=True)
+class CategoryWeights:
+    """Per-category base weight for the ranker, one value per token category.
+
+    The defaults are the hand-set structural priors: how often each kind of token is the
+    base of a real breached password (names and direct keywords highest, slang lowest).
+    When the LLM returns a per-category confidence for a specific person, the expander
+    overwrites these with that confidence on the same scale, so the ranker orders by how
+    relevant each category is to *this* target rather than by a fixed prior. Confidence is
+    the one ranking signal an LLM is reliable at (it is weak at ranking individual strings;
+    see docs/direction-2026-11.md), so the signal stays coarse and per-category.
+    """
+
+    names: float = 3.0
+    nicknames: float = 1.5  # also applied to phonetic_variants
+    keywords_direct: float = 3.0
+    keywords_cultural: float = 2.0
+    keywords_generational: float = 1.0
+    locale_slang: float = 0.5
+
+
+@dataclass(frozen=True)
 class ExpandedProfile:
     """Culturally-expanded target profile from LLM knowledge extraction."""
 
@@ -158,6 +180,7 @@ class ExpandedProfile:
     related_numbers: tuple[str, ...] = ()
     mutation_profile: MutationProfile = field(default_factory=MutationProfile)
     high_confidence_seeds: tuple[str, ...] = ()
+    category_weights: CategoryWeights = field(default_factory=CategoryWeights)
 
 
 @dataclass

@@ -1,37 +1,50 @@
 # SmartCrack
 
-AI-powered hash cracking platform with cultural knowledge expansion, 42 hash algorithms, exhaustive candidate generation, and professional security audit reports.
+A hashcat attack-planner for authorised work (pentest, red team, CTF). Its core move: prune a dict+rules attack to the target's enforced password policy, so on a slow or salted hash hashcat spends its GPU time only on candidates that could satisfy the policy, not the roughly 76% it makes impossible. SmartCrack plans the attack; hashcat runs it. It does not re-implement cracking.
 
 [![CI](https://github.com/thesamgodson/SmartCrack/actions/workflows/ci.yml/badge.svg)](https://github.com/thesamgodson/SmartCrack/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Hash Types](https://img.shields.io/badge/hash_types-42-green.svg)](#supported-algorithms)
+[![Built on hashcat](https://img.shields.io/badge/built_on-hashcat-green.svg)](https://hashcat.net/hashcat/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-## What Makes It Different
+## The edge: prune the keyspace the policy makes impossible
 
-SmartCrack uses a single LLM call to extract **cultural knowledge** from a target profile — second-order associations that no wordlist contains. Tell it someone likes Arsenal and it knows Bergkamp wore #10, Highbury was the old stadium, and "COYG" is the fan chant. Then a mechanical engine exhaustively generates **82M+ candidates** from those tokens in seconds.
+On a slow or salted hash (bcrypt, NetNTLMv2, Kerberos, WPA, KeePass, Office) every candidate costs real GPU time, and a `hashcat -a 0` dict+rules attack has no way to skip the candidates the target's password policy makes impossible: too short, or missing a required character class. Give `smartcrack prune` the rule file you already run and the enforced policy (from `net accounts` or the GPO) and it splits the attack into policy-compliant sub-attacks, dropping only candidates it can PROVE violate the policy.
 
 ```bash
-# Cracks "Bergkamp10!" — only possible if you know Arsenal's squad
-smartcrack smart -H 5e30d55e3d9e5c84d08d2b40db4de72f \
-  --profile-name Johnny --profile-keywords "arsenal,football" \
-  --profile-birthdate 1990-01-15 --expand
+# Prune a dict+rules attack to an 8-char, 3-of-4-classes policy, for a bcrypt target
+smartcrack prune --rules OneRule.rule --wordlist rockyou.txt --policy 8:3of4 -t bcrypt -o pruned/
+#   -> pruned/prune_00.txt + prune_00.rule ...  (policy-compliant sub-attacks + the ready hashcat commands)
 ```
+
+**Measured, on real data (`smartcrack bench prune`):** against an 8-char upper+lower+digit policy, 76.4% of a rockyou-times-stock-rules attack cannot satisfy the policy and is pruned, with zero in-policy cracks lost (96.8% at +special). On a slow hash that is 76% less GPU time for the same cracks. It is a logical guarantee, not a learned-habit estimate, so unlike rule synthesis from cracks it holds on the hard still-open remainder of an engagement, where learned habits do not (`smartcrack bench policy --split difficulty` shows that collapse). Zero-loss by construction; keep one unpruned pass for legacy and service accounts the policy does not govern. Full method and bounds in `src/smartcrack/bench/RESULTS.md`.
+
+## The profile side
+
+SmartCrack also builds a ranked, person-specific candidate stream for one target and hands the top-N to hashcat, so the GPU spends its guesses most-likely-first. It:
+
+- turns OSINT and a target profile into candidates, with an optional LLM call that adds cultural and person-specific tokens on top of the breach wordlist,
+- ranks them with a probability model so the likeliest guesses go first, and
+- caps to a top-N and emits the hashcat command (rule files, masks, mode mapping), so the cultural candidates run on the GPU, not a Python loop.
+
+```bash
+# Build a ranked, profile-specific stream for one target and print the hashcat command
+smartcrack rank --profile-name Johnny --profile-keywords "arsenal,football" \
+  --profile-birthdate 1990-01-15 --expand -o candidates.txt
+```
+
+Honest about the edge: for *famous* cultural tokens it is small, because breach lists already hold roughly 93 to 95% of the public-culture words people actually use (measured in `src/smartcrack/bench/RESULTS.md`). The cultural expansion earns its place on deep, person-specific context (a pet, a child, a street, an in-joke) that no breach list can contain, and on the ranking that puts it first. The headline crack-rate number stays deferred until it is measured on a real targeted dataset (`src/smartcrack/bench/PROTOCOL.md`).
 
 ## Features
 
-- **Knowledge expansion** — one Gemini/OpenAI call extracts 300+ cultural tokens, cached to disk
-- **Exhaustive combo engine** — 15-phase generation: every token × number × separator × suffix × leet variant × reversal × case variant. 82M candidates in 40s
-- **42 hash algorithms** — Linux shadow ($1$/$5$/$6$/$y$), WordPress, Drupal, Django, MySQL, MSSQL, bcrypt, Argon2, NTLM, Kerberos, NetNTLMv2, DCC2, WPA2, KeePass, Office docs, and more
-- **Prefix-based auto-detection** — 24 structural patterns for instant identification
-- **Adaptive batch sizing** — memory-hard hashes get 50/batch with 2 workers; fast hashes get 50K/batch with all cores
-- **Rainbow tables** — build and lookup with O(log n) binary search
-- **HIBP breach checking** — k-anonymity API integration
-- **Hashcat compatibility** — 38 mode mappings, .rule files, potfile parsing
-- **OSINT automation** — username enumeration → automatic profile building
-- **Export reports** — CSV, HTML dashboard (Chart.js), Markdown
-- **Interactive TUI** — real-time dashboard with phase tracking
-- **Session persistence** — save and resume cracking sessions
+- **Policy keyspace pruning**: prune a dict+rules attack to the target's enforced policy, zero-loss by construction, so a slow or salted hash wastes no GPU time on policy-impossible candidates (`prune`).
+- **Ranked candidate engine**: token, number, separator, suffix and case variants, scored most-likely-first and capped to a top-N for hashcat (guesses-to-crack, not raw volume).
+- **Knowledge expansion**: one Gemini/OpenAI call extracts cultural and person-specific tokens, cached to disk, with a confidence weight per category that feeds the ranker.
+- **Org-rule and report compiler**: turn an engagement's cracks into a ranked hashcat `.rule` file, a `.hcmask`, and an org base-token list for the writeup (`compile`).
+- **Hash identification**: 42 hash types recognised, 38 mapped to their hashcat mode, so you know which `-m` to run; 24 structural prefix patterns for instant detection (`identify`).
+- **Hashcat compatibility**: mode mappings, `.rule` files, `.hcmask` export, potfile parsing.
+- **Potfile analysis**: strength, entropy and pattern distribution of a hashcat potfile, for the engagement report (`analyze`).
+- **OSINT automation**: username enumeration feeds automatic profile building (`osint`).
 
 ## Install
 
@@ -41,43 +54,33 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-## Quick Start
+SmartCrack plans the attack; [hashcat](https://hashcat.net/hashcat/) runs it, so install hashcat too (`brew install hashcat`, or your distro's package). Run `smartcrack doctor` to check it is on your PATH.
+
+## Quick start
 
 ```bash
-# Basic crack (auto-detects hash type)
-smartcrack smart -H "5f4dcc3b5aa765d61d8327deb882cf99"
+# Prune a dict+rules attack to the target's enforced policy (slow/salted hashes)
+smartcrack prune --rules OneRule.rule --wordlist rockyou.txt --policy 8:3of4 -t bcrypt -o pruned/
 
-# With target profile
-smartcrack smart -H <hash> \
-  --profile-name John --profile-pet Buddy \
-  --profile-keywords "arsenal,gaming" --profile-birthdate 1990-05-15
+# Rank a target profile into a top-N wordlist and print the hashcat command
+smartcrack rank --profile-name John --profile-keywords "arsenal" --expand -o candidates.txt
 
-# With LLM knowledge expansion (the killer feature)
-export SMARTCRACK_API_KEY="your-gemini-key"
-export SMARTCRACK_PROVIDER="gemini"
-smartcrack smart -H <hash> --profile-name John --profile-keywords "arsenal" --expand
+# Identify a hash type (to pick the hashcat -m mode)
+smartcrack identify -H '$P$B9xv18PXFDqXIrNOiRkHpNdyInuUbi1'
 
-# Crack a WordPress hash
-smartcrack smart -H '$P$B9xv18PXFDqXIrNOiRkHpNdyInuUbi1' --type wordpress
+# Compile this engagement's cracks into a ranked rule set and org-token list for the report
+smartcrack compile --potfile hashcat.potfile --org-tokens "acme,northstar" -o org.rule
 
-# Crack a Linux shadow hash
-smartcrack smart -H '$6$rounds=5000$salt$hash' --type sha512crypt
+# Analyse a hashcat potfile for the report
+smartcrack analyze --potfile hashcat.potfile
 
-# Hashcat mode compatibility
-smartcrack smart -H <hash> -m 1000  # NTLM mode
-
-# Batch crack with audit report
-smartcrack batch -f hashes.txt --audit --report html --report-output report.html
-
-# Rainbow table
-smartcrack rainbow build -w wordlist.txt -t md5 -o table.rainbow
-smartcrack rainbow lookup -H <hash> -T table.rainbow
-
-# System check
+# Check your setup (Python, hashcat, wordlists, LLM config)
 smartcrack doctor
 ```
 
-## Supported Algorithms
+## Hash types recognised
+
+SmartCrack identifies these types and maps them to the matching hashcat mode, so you run the right `-m`. The cracking itself is hashcat's job.
 
 | Category | Types |
 |----------|-------|
@@ -92,10 +95,10 @@ smartcrack doctor
 | **Network** | WPA2 PMKID, Cisco type 8/9 |
 | **Other** | macOS PBKDF2, LDAP SSHA |
 
-## LLM Configuration
+## LLM configuration
 
 ```bash
-# Gemini (recommended — free tier)
+# Gemini (free tier available)
 export SMARTCRACK_API_KEY="AIza..."
 export SMARTCRACK_PROVIDER="gemini"
 
@@ -113,25 +116,25 @@ Supported providers: `gemini`, `openai`, `groq`, `together`, `openrouter`. Any O
 
 | Command | Description |
 |---------|-------------|
-| `smart` | Multi-phase intelligent attack with knowledge expansion |
-| `crack` | Simple dictionary attack |
-| `batch` | Crack multiple hashes from a file |
-| `identify` | Identify hash type(s) |
-| `estimate` | Pre-attack probability and time estimate |
-| `export` | Export results as CSV, HTML, or Markdown |
-| `analyze` | Analyze passwords from a hashcat potfile |
-| `rainbow build` | Build a rainbow table from a wordlist |
-| `rainbow lookup` | Look up a hash in a rainbow table |
-| `doctor` | Check system readiness |
-| `quickstart` | Interactive first-time wizard |
+| `prune` | Prune a dict+rules attack to the target's enforced policy (slow/salted hashes) |
+| `rank` | Rank a profile into a top-N wordlist and print the hashcat command |
+| `compile` | Summarise an engagement's cracks for the report, and build an org-vocabulary token list |
+| `identify` | Identify hash type(s) and the matching hashcat mode |
+| `analyze` | Analyse passwords from a hashcat potfile |
 | `osint` | OSINT username enumeration |
+| `doctor` | Check system readiness (Python, hashcat, wordlists, LLM) |
+| `bench` | Reproduce the pruning proof and the difficulty-split study |
 | `plugins` | List installed plugins |
 | `version` | Show version |
+
+## Authorised use only
+
+SmartCrack is for planning attacks on hashes you are authorised to crack: your own, a CTF, or a sanctioned engagement with written permission. `prune`, `rank` and `compile` record an authorisation acknowledgement and write a local run log. Do not point it at anything you do not have permission to test.
 
 ## Development
 
 ```bash
-pytest                          # 559 tests
+pytest                          # 372 tests
 pytest --cov=src               # with coverage
 ruff check src/ tests/         # lint
 ```

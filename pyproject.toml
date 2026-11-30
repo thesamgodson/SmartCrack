@@ -1,7 +1,7 @@
 [project]
 name = "smartcrack"
-version = "4.0.0"
-description = "AI-powered hash cracking platform with adaptive profiling, OSINT automation, and security audit reports"
+version = "2.0.0"
+description = "A hashcat attack-planner for authorised work: prune a dict+rules attack to the target's policy, rank a profile into a wordlist, compile org rules from an engagement's cracks"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 readme = "README.md"
@@ -25,12 +25,7 @@ classifiers = [
 dependencies = [
     "typer>=0.9,<1.0",
     "rich>=13.0,<15.0",
-    "textual>=0.47,<1.0",
     "httpx>=0.25,<1.0",
-    "bcrypt>=4.0,<5.0",
-    "argon2-cffi>=23.0,<24.0",
-    "passlib>=1.7,<2.0",
-    "pycryptodome>=3.20,<4.0",
 ]
 
 [project.urls]

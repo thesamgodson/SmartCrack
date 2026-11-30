@@ -1,39 +1,34 @@
-"""CLI entry point using Typer."""
+"""CLI entry point using Typer.
+
+SmartCrack plans the optimal hashcat attack and gets out of the way: it prunes a dict+rules
+attack to the target's enforced policy (`prune`), ranks a target profile into a top-N wordlist
+(`rank`), compiles an engagement's cracks into a ranked rule set (`compile`), identifies hash
+types for the matching `-m` mode (`identify`), and analyses a hashcat potfile for the report
+(`analyze`). It does not re-implement cracking; hashcat does that, on the GPU.
+"""
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn
-from rich.table import Table
 
 from smartcrack import __version__
 from smartcrack.hash_id import identify_hash
-from smartcrack.hashers import verify_any
-from smartcrack.models import AttackPhase, CrackResult, CrackSession, HashTarget, HashType, LLMConfig, TargetProfile
-from smartcrack.orchestrator import AttackPlan, plan_attacks, run_orchestrated
-from smartcrack.session import generate_session_id, load_session, save_session
-from smartcrack.result_card import render_batch_summary_table, render_result_card
-from smartcrack.telemetry import CrackTelemetry
-from smartcrack.wordlist import file_candidates, resolve_wordlist
+from smartcrack.models import HashType, LLMConfig, TargetProfile
 
 app = typer.Typer(
     name="smartcrack",
-    help="Intelligent hash cracking platform with AI-powered profiling.",
+    help="Plan the optimal hashcat attack: prune by policy, rank by profile, compile org rules.",
     no_args_is_help=True,
 )
 console = Console()
 
-rainbow_app = typer.Typer(
-    name="rainbow",
-    help="Rainbow table management commands.",
-    no_args_is_help=True,
-)
-app.add_typer(rainbow_app, name="rainbow")
+from smartcrack.bench.cli import bench_app  # register after app is created
+
+app.add_typer(bench_app, name="bench")
 
 BANNER = r"""
  ____                       _    ____                _
@@ -46,81 +41,39 @@ BANNER = r"""
 
 def _print_banner() -> None:
     console.print(BANNER, style="bold cyan")
-    console.print(f"  v{__version__} — AI-Powered Hash Cracking Platform\n", style="dim")
+    console.print(f"  v{__version__}  hashcat attack-planner for authorised work\n", style="dim")
 
 
-@app.command()
-def crack(
-    hash_value: str = typer.Option(..., "--hash", "-H", help="Hash to crack"),
-    wordlist: Path = typer.Option(Path("100K.txt"), "--wordlist", "-w", help="Wordlist file path"),
-    salt: str = typer.Option("", "--salt", "-s", help="Salt to append to candidates"),
-    hash_type: str = typer.Option("auto", "--type", "-t", help="Hash type (auto, md5, sha1, etc.)"),
-) -> None:
-    """Crack a hash using dictionary attack."""
-    _print_banner()
-
-    resolved_path = resolve_wordlist(wordlist)
-    console.print(f"[bold]Target:[/] {hash_value}")
-    console.print(f"[bold]Wordlist:[/] {resolved_path}")
-
-    type_map: dict[str, HashType] = {
-        "md5": HashType.MD5,
-        "sha1": HashType.SHA1,
-        "sha224": HashType.SHA224,
-        "sha256": HashType.SHA256,
-        "sha384": HashType.SHA384,
-        "sha512": HashType.SHA512,
-        "ntlm": HashType.NTLM,
-        "md5crypt": HashType.MD5CRYPT,
-        "sha256crypt": HashType.SHA256CRYPT,
-        "sha512crypt": HashType.SHA512CRYPT,
-        "phpass": HashType.PHPASS,
-        "wordpress": HashType.PHPASS,
-        "drupal7": HashType.DRUPAL7,
-        "mysql": HashType.MYSQL41,
-        "mssql": HashType.MSSQL2012,
-        "django": HashType.DJANGO_PBKDF2,
-        "bcrypt": HashType.BCRYPT,
-        "argon2": HashType.ARGON2,
-        "scrypt": HashType.SCRYPT,
-        "yescrypt": HashType.YESCRYPT,
-        "netntlmv2": HashType.NETNTLMV2,
-        "kerberos": HashType.KERBEROS_TGS,
-        "dcc2": HashType.DCC2,
-    }
-
-    resolved_type: HashType
-    if hash_type.lower() == "auto":
-        candidates = identify_hash(hash_value)
-        resolved_type = candidates[0][0] if candidates else HashType.UNKNOWN
-        console.print(f"[bold]Detected type:[/] {resolved_type.name}")
-    else:
-        resolved_type = type_map.get(hash_type.lower(), HashType.UNKNOWN)
-
-    target = HashTarget(
-        hash_value=hash_value,
-        salt=salt,
-        hash_type=resolved_type,
+def _profile_from_flags(
+    name: str,
+    lastname: str,
+    birthdate: str,
+    nickname: str,
+    partner: str,
+    partner_birthdate: str,
+    pet: str,
+    child: str,
+    keywords: str,
+    numbers: str,
+) -> TargetProfile | None:
+    """Build a TargetProfile from the CLI profile flags, or None when none were given."""
+    if not any([
+        name, lastname, birthdate, nickname, partner,
+        partner_birthdate, pet, child, keywords, numbers,
+    ]):
+        return None
+    return TargetProfile(
+        first_name=name,
+        last_name=lastname,
+        nickname=nickname,
+        birthdate=birthdate,
+        partner_name=partner,
+        partner_birthdate=partner_birthdate,
+        pet_name=pet,
+        child_name=child,
+        keywords=tuple(k.strip() for k in keywords.split(",") if k.strip()),
+        special_numbers=tuple(n.strip() for n in numbers.split(",") if n.strip()),
     )
-
-    console.print("\n[yellow][*] Cracking...[/]")
-    start = time.perf_counter()
-    attempts = 0
-
-    for candidate in file_candidates(resolved_path):
-        attempts += 1
-        matched_type = verify_any(candidate, target)
-        if matched_type is not None:
-            elapsed = time.perf_counter() - start
-            console.print(f"\n[green][+] Cracked:[/] [bold]{candidate}[/]")
-            console.print(f"[green][+] Algorithm:[/] {matched_type.name}")
-            console.print(f"[green][+] Attempts:[/] {attempts:,}")
-            console.print(f"[green][+] Time:[/] {elapsed:.2f}s")
-            return
-
-    elapsed = time.perf_counter() - start
-    console.print(f"\n[red][-] Not found after {attempts:,} attempts ({elapsed:.2f}s)[/]")
-    console.print("[dim]Try a larger wordlist or enable rules: --rules quick[/]")
 
 
 @app.command()
@@ -135,338 +88,6 @@ def identify(
     for hash_type, confidence in results:
         pct = f"{confidence * 100:.0f}%"
         console.print(f"  [cyan]{hash_type.name:<12}[/]  confidence: [bold]{pct}[/]")
-
-
-@app.command()
-def smart(
-    hash_value: str = typer.Option(..., "--hash", "-H", help="Hash to crack"),
-    wordlist: Path = typer.Option(Path("100K.txt"), "--wordlist", "-w", help="Wordlist file path"),
-    salt: str = typer.Option("", "--salt", "-s", help="Salt to append to candidates"),
-    hash_type: str = typer.Option("auto", "--type", "-t", help="Hash type (auto, md5, sha1, …)"),
-    rules: str = typer.Option("quick", "--rules", "-r", help="Rules preset: none | quick | thorough"),
-    workers: Optional[int] = typer.Option(None, "--workers", help="Worker count (default: cpu count)"),
-    profile_name: str = typer.Option("", "--profile-name", help="Target first name"),
-    profile_lastname: str = typer.Option("", "--profile-lastname", help="Target last name"),
-    profile_birthdate: str = typer.Option("", "--profile-birthdate", help="Target birthdate (YYYY-MM-DD)"),
-    profile_nickname: str = typer.Option("", "--profile-nickname", help="Target nickname"),
-    profile_partner: str = typer.Option("", "--profile-partner", help="Partner name"),
-    profile_partner_birthdate: str = typer.Option("", "--profile-partner-birthdate", help="Partner birthdate (YYYY-MM-DD)"),
-    profile_pet: str = typer.Option("", "--profile-pet", help="Pet name"),
-    profile_child: str = typer.Option("", "--profile-child", help="Child name"),
-    profile_keywords: str = typer.Option("", "--profile-keywords", help="Comma-separated keywords"),
-    profile_numbers: str = typer.Option("", "--profile-numbers", help="Comma-separated special numbers"),
-    provider: str = typer.Option("", "--provider", envvar="SMARTCRACK_PROVIDER", help="LLM provider: gemini, openai, groq, together, openrouter"),
-    api_key: str = typer.Option("", "--api-key", envvar="SMARTCRACK_API_KEY", help="LLM API key (or use env var SMARTCRACK_API_KEY)"),
-    llm_base_url: str = typer.Option("", "--llm-base-url", envvar="SMARTCRACK_LLM_BASE_URL", help="Custom LLM base URL (overrides --provider)"),
-    llm_api_key: str = typer.Option("", envvar="SMARTCRACK_LLM_API_KEY", help="LLM API key (legacy, prefer --api-key)", hidden=True),
-    llm_model: str = typer.Option("", "--llm-model", envvar="SMARTCRACK_LLM_MODEL", help="LLM model name (auto-selected if using --provider)"),
-    tui: bool = typer.Option(False, "--tui", help="Launch interactive TUI dashboard"),
-    rule_file: Optional[Path] = typer.Option(None, "--rule-file", help="Hashcat .rule file path"),
-    osint_target: str = typer.Option("", "--osint-target", help="Username for OSINT-based profiling"),
-    timeout: int = typer.Option(0, "--timeout", help="Wall-clock timeout in seconds (0 = no timeout)", min=0),
-    session_file: Optional[Path] = typer.Option(None, "--session-file", help="Session file for save/resume (creates if new, resumes if exists)"),
-    mask: str = typer.Option("", "--mask", "-M", help="Mask pattern for mask attack (e.g. ?u?l?l?l?d?d)"),
-    ai_masks: bool = typer.Option(False, "--ai-masks", help="Auto-generate masks from target profile via LLM"),
-    hashcat_mode: Optional[int] = typer.Option(None, "--hashcat-mode", "-m", help="Hashcat mode number (e.g. 0=MD5, 100=SHA1, 1400=SHA256)"),
-    hibp_check: bool = typer.Option(False, "--hibp", help="Check cracked password against HIBP breach database"),
-    rainbow_table: Optional[Path] = typer.Option(None, "--rainbow-table", help="Path to prebuilt rainbow table file"),
-    combo_wordlist: Optional[Path] = typer.Option(None, "--combo-wordlist", help="Second wordlist for combo attack"),
-    expand: bool = typer.Option(False, "--expand", help="Expand profile via LLM for cultural keyword generation"),
-) -> None:
-    """Crack a hash using smart chained attack phases."""
-    _print_banner()
-
-    resolved_path = resolve_wordlist(wordlist)
-    console.print(f"[bold]Target:[/] {hash_value}")
-    console.print(f"[bold]Wordlist:[/] {resolved_path}")
-    console.print(f"[bold]Rules preset:[/] {rules}")
-
-    type_map: dict[str, HashType] = {
-        "md5": HashType.MD5,
-        "sha1": HashType.SHA1,
-        "sha224": HashType.SHA224,
-        "sha256": HashType.SHA256,
-        "sha384": HashType.SHA384,
-        "sha512": HashType.SHA512,
-        "ntlm": HashType.NTLM,
-        "md5crypt": HashType.MD5CRYPT,
-        "sha256crypt": HashType.SHA256CRYPT,
-        "sha512crypt": HashType.SHA512CRYPT,
-        "phpass": HashType.PHPASS,
-        "wordpress": HashType.PHPASS,
-        "drupal7": HashType.DRUPAL7,
-        "mysql": HashType.MYSQL41,
-        "mssql": HashType.MSSQL2012,
-        "django": HashType.DJANGO_PBKDF2,
-        "bcrypt": HashType.BCRYPT,
-        "argon2": HashType.ARGON2,
-        "scrypt": HashType.SCRYPT,
-        "yescrypt": HashType.YESCRYPT,
-        "netntlmv2": HashType.NETNTLMV2,
-        "kerberos": HashType.KERBEROS_TGS,
-        "dcc2": HashType.DCC2,
-    }
-
-    resolved_type: HashType
-    if hashcat_mode is not None:
-        from smartcrack.hashcat_compat import resolve_hashcat_mode
-
-        try:
-            resolved_type = resolve_hashcat_mode(hashcat_mode)
-            console.print(f"[bold]Hashcat mode {hashcat_mode}:[/] {resolved_type.name}")
-        except KeyError:
-            console.print(f"[red]Unknown hashcat mode: {hashcat_mode}[/]")
-            raise typer.Exit(code=1) from None
-    elif hash_type.lower() == "auto":
-        candidates_id = identify_hash(hash_value)
-        resolved_type = candidates_id[0][0] if candidates_id else HashType.UNKNOWN
-        console.print(f"[bold]Detected type:[/] {resolved_type.name}")
-    else:
-        resolved_type = type_map.get(hash_type.lower(), HashType.UNKNOWN)
-
-    target = HashTarget(
-        hash_value=hash_value,
-        salt=salt,
-        hash_type=resolved_type,
-    )
-
-    # Build optional profile
-    profile: TargetProfile | None = None
-    has_profile_data = any([
-        profile_name, profile_lastname, profile_birthdate, profile_nickname,
-        profile_partner, profile_partner_birthdate, profile_pet,
-        profile_child, profile_keywords, profile_numbers,
-    ])
-    if has_profile_data:
-        keywords_tuple = tuple(
-            k.strip() for k in profile_keywords.split(",") if k.strip()
-        )
-        numbers_tuple = tuple(
-            n.strip() for n in profile_numbers.split(",") if n.strip()
-        )
-        profile = TargetProfile(
-            first_name=profile_name,
-            last_name=profile_lastname,
-            nickname=profile_nickname,
-            birthdate=profile_birthdate,
-            partner_name=profile_partner,
-            partner_birthdate=profile_partner_birthdate,
-            pet_name=profile_pet,
-            child_name=profile_child,
-            keywords=keywords_tuple,
-            special_numbers=numbers_tuple,
-        )
-        console.print("[bold]Profile:[/] enabled")
-
-    if mask:
-        console.print(f"[bold]Mask:[/] {mask}")
-    if ai_masks:
-        console.print("[bold]AI Masks:[/] enabled")
-
-    if osint_target:
-        from smartcrack.osint.username_enum import enumerate_username
-        from smartcrack.osint.profile_builder import build_profile_from_findings
-
-        console.print(f"[bold]OSINT target:[/] {osint_target}")
-        findings: dict[str, object] = {"username": osint_target, "platforms": [], "bio_keywords": []}
-        for result in enumerate_username(osint_target):
-            if result.found:
-                findings["platforms"].append(result.platform)  # type: ignore[union-attr]
-                console.print(f"  [green]Found on {result.platform}[/]")
-
-        osint_profile = build_profile_from_findings(findings)
-        if profile is not None:
-            profile = TargetProfile(
-                first_name=profile.first_name or osint_profile.first_name,
-                last_name=profile.last_name or osint_profile.last_name,
-                nickname=profile.nickname or osint_profile.nickname,
-                birthdate=profile.birthdate,
-                partner_name=profile.partner_name,
-                partner_birthdate=profile.partner_birthdate,
-                pet_name=profile.pet_name,
-                child_name=profile.child_name,
-                keywords=profile.keywords + osint_profile.keywords,
-                special_numbers=profile.special_numbers,
-            )
-        else:
-            profile = osint_profile
-        has_profile_data = True
-        console.print(f"[bold]Profile built from OSINT:[/] {profile.first_name} {profile.last_name}")
-
-    # Build optional LLM config
-    from smartcrack.providers import resolve_provider
-
-    effective_key = api_key or llm_api_key
-    resolved_url, resolved_key, resolved_model = resolve_provider(
-        provider=provider or None,
-        api_key=effective_key,
-        base_url=llm_base_url,
-        model=llm_model,
-    )
-
-    llm_config: LLMConfig | None = None
-    if resolved_key and resolved_url:
-        llm_config = LLMConfig(
-            base_url=resolved_url,
-            api_key=resolved_key,
-            model=resolved_model,
-        )
-        if provider:
-            from smartcrack.providers import PROVIDERS
-            pname = PROVIDERS.get(provider.lower())
-            if pname:
-                console.print(f"[bold]LLM:[/] {pname.name} ({resolved_model})")
-        elif resolved_url != llm_base_url:
-            console.print(f"[bold]LLM:[/] auto-detected ({resolved_model})")
-    elif effective_key and not resolved_url:
-        console.print("[yellow][!] LLM API key set but provider unknown — use --provider or --llm-base-url[/]")
-
-    # Session load/create
-    session: CrackSession | None = None
-    wordlist_offset = 0
-    if session_file is not None:
-        if session_file.exists():
-            try:
-                session = load_session(session_file)
-            except ValueError as exc:
-                console.print(f"[red][!] {exc}[/]")
-                raise typer.Exit(code=1) from None
-            console.print(
-                f"[bold]Resuming session:[/] {session.session_id} "
-                f"({len(session.phases_completed)} phases completed)"
-            )
-            wordlist_offset = session.wordlist_offset
-        else:
-            session = CrackSession(
-                session_id=generate_session_id(),
-                target=target,
-                profile=profile,
-            )
-
-    plans = plan_attacks(
-        wordlist_path=resolved_path,
-        rules_preset=rules,
-        profile=profile,
-        llm_config=llm_config,
-        wordlist_offset=wordlist_offset,
-        mask_pattern=mask if mask else None,
-        ai_masks=ai_masks,
-        rainbow_table_path=rainbow_table,
-        combo_wordlist_path=combo_wordlist,
-        expand_knowledge=expand,
-    )
-
-    if rule_file is not None:
-        from smartcrack.plugins.rule_parser import rule_file_candidates
-
-        new_plans: list[AttackPlan] = []
-        for plan in plans:
-            if plan.phase == AttackPhase.RULES:
-                new_plans.append(AttackPlan(
-                    name=f"Dictionary + Custom Rules ({rule_file.name})",
-                    phase=AttackPhase.RULES,
-                    candidates_fn=lambda rf=rule_file: rule_file_candidates(
-                        file_candidates(resolved_path), rf
-                    ),
-                ))
-            elif plan.phase == AttackPhase.HYBRID and profile is not None:
-                from smartcrack.profiler import LocalProfiler
-                profiler = LocalProfiler()
-                new_plans.append(AttackPlan(
-                    name=f"Profile + Custom Rules ({rule_file.name})",
-                    phase=AttackPhase.HYBRID,
-                    candidates_fn=lambda rf=rule_file, p=profiler, pr=profile: rule_file_candidates(
-                        p.generate(pr), rf
-                    ),
-                ))
-            else:
-                new_plans.append(plan)
-        plans = new_plans
-
-    if tui:
-        from smartcrack.tui.app import SmartCrackApp
-
-        tui_app = SmartCrackApp(
-            target=target,
-            plans=plans,
-            max_workers=workers,
-        )
-        tui_app.run()
-        return
-
-    console.print(f"[bold]Phases planned:[/] {len(plans)}")
-    for i, plan in enumerate(plans, 1):
-        console.print(f"  [dim]{i}. {plan.name}[/]")
-    console.print()
-
-    telemetry = CrackTelemetry()
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        console=console,
-        transient=True,
-    ) as progress:
-        task = progress.add_task("Starting…", total=None)
-
-        def _on_progress(n: int) -> None:
-            telemetry.update(n)
-            speed = telemetry.hashes_per_second
-            total = telemetry.total_attempts
-            eta = telemetry.eta_seconds(total_candidates=None)
-            eta_str = f" | ETA: {eta:.0f}s" if eta is not None else ""
-            if speed >= 1_000_000:
-                speed_str = f"{speed / 1_000_000:.1f}M H/s"
-            elif speed >= 1_000:
-                speed_str = f"{speed / 1_000:.1f}K H/s"
-            else:
-                speed_str = f"{speed:.0f} H/s"
-            progress.update(
-                task,
-                advance=n,
-                description=f"Tried {total:,} | {speed_str}{eta_str}",
-            )
-
-        def _on_phase_change(phase_name: str, phase_idx: int, total: int) -> None:
-            progress.update(
-                task,
-                description=f"[{phase_idx + 1}/{total}] {phase_name}",
-            )
-            console.log(f"[yellow]→ Phase {phase_idx + 1}/{total}:[/] {phase_name}")
-
-        result = run_orchestrated(
-            target=target,
-            plans=plans,
-            max_workers=workers,
-            on_progress=_on_progress,
-            on_phase_change=_on_phase_change,
-            session=session,
-            timeout_seconds=timeout,
-        )
-
-    if session is not None and session_file is not None:
-        save_session(session, session_file)
-        console.print(f"[dim]Session saved to {session_file}[/]")
-
-    console.print()
-    card = render_result_card(result)
-    console.print(card)
-    if not result.found:
-        console.print("[dim]Try a larger wordlist, different rules, or add a target profile.[/]")
-
-    if result.found and hibp_check and result.plaintext:
-        from smartcrack.hibp import check_hibp_password
-
-        console.print("[dim]Checking HIBP breach database...[/]")
-        breach_count = check_hibp_password(result.plaintext)
-        if breach_count is not None:
-            console.print(
-                f"[yellow][!] Seen {breach_count:,} times in data breaches (HIBP)[/]"
-            )
-        else:
-            console.print("[dim]Not found in HIBP breach database (or API unavailable)[/]")
 
 
 @app.command()
@@ -489,124 +110,6 @@ def plugins() -> None:
 
 
 @app.command()
-def batch(
-    hash_file: Path = typer.Option(..., "--file", "-f", help="File containing hashes (one per line)"),
-    wordlist: Path = typer.Option(Path("100K.txt"), "--wordlist", "-w", help="Wordlist file path"),
-    salt: str = typer.Option("", "--salt", "-s", help="Salt to append"),
-    rules: str = typer.Option("quick", "--rules", "-r", help="Rules preset: none | quick | thorough"),
-    workers: Optional[int] = typer.Option(None, "--workers", help="Worker count"),
-    audit: bool = typer.Option(False, "--audit", help="Generate security audit report after cracking"),
-    tui: bool = typer.Option(False, "--tui", help="Launch interactive TUI dashboard"),
-    report: str = typer.Option("", "--report", help="Generate report after batch: csv, html, markdown"),
-    report_output: Optional[Path] = typer.Option(None, "--report-output", help="Report output path"),
-) -> None:
-    """Crack multiple hashes from a file."""
-    _print_banner()
-
-    from smartcrack.batch import auto_type_jobs, deduplicate_hashes, parse_hash_file
-
-    resolved_path = resolve_wordlist(wordlist)
-    jobs = parse_hash_file(hash_file)
-    jobs = deduplicate_hashes(jobs)
-    jobs = auto_type_jobs(jobs)
-
-    console.print(f"[bold]Loaded:[/] {len(jobs)} unique hashes")
-    console.print(f"[bold]Wordlist:[/] {resolved_path}")
-    console.print()
-
-    cracked = 0
-    results: dict[str, CrackResult] = {}
-
-    for i, job in enumerate(jobs, 1):
-        hash_type = job.hash_type or HashType.UNKNOWN
-        target = HashTarget(
-            hash_value=job.hash_value,
-            salt=job.salt or salt,
-            hash_type=hash_type,
-        )
-        console.print(f"[dim][{i}/{len(jobs)}][/] {job.hash_value[:16]}... ({hash_type.name})", end=" ")
-
-        plans = plan_attacks(
-            wordlist_path=resolved_path,
-            rules_preset=rules,
-        )
-
-        result = run_orchestrated(
-            target=target,
-            plans=plans,
-            max_workers=workers,
-        )
-
-        if result.found:
-            console.print(f"[green]CRACKED: {result.plaintext}[/]")
-            cracked += 1
-            results[job.hash_value] = result
-        else:
-            console.print("[red]not found[/]")
-
-    if jobs:
-        console.print(f"\n[bold]Results:[/] {cracked}/{len(jobs)} cracked ({cracked / len(jobs) * 100:.0f}%)")
-
-        all_hashes = [job.hash_value for job in jobs]
-        all_results = [results.get(job.hash_value, CrackResult(found=False, attempts=0)) for job in jobs]
-        summary_table = render_batch_summary_table(all_hashes, all_results)
-        console.print()
-        console.print(summary_table)
-
-        for hash_val, result_obj in results.items():
-            if result_obj.found:
-                console.print()
-                console.print(render_result_card(result_obj))
-
-    if audit and cracked > 0:
-        from smartcrack.analysis import generate_audit_summary
-
-        passwords = [r.plaintext for r in results.values() if r.plaintext]
-        summary = generate_audit_summary(passwords)
-        console.print("\n[bold]Security Audit Summary[/]")
-        console.print(f"  Average entropy: {summary.avg_entropy:.1f} bits")
-        console.print(f"  Policy failures: {summary.policy_failures}/{summary.total}")
-        if summary.strength_distribution:
-            console.print(f"  Strength: {dict(summary.strength_distribution)}")
-        if summary.recommendations:
-            console.print("\n[bold]Recommendations:[/]")
-            for rec in summary.recommendations:
-                console.print(f"  [yellow]![/] {rec}")
-
-    if report and cracked > 0:
-        from smartcrack.analysis import generate_audit_summary as _gen_audit
-        from smartcrack.report import (
-            generate_csv_report,
-            generate_html_dashboard,
-            generate_audit_report,
-            save_report,
-        )
-
-        batch_results: list[tuple[str, CrackResult]] = [
-            (h, r) for h, r in results.items() if isinstance(r, CrackResult)
-        ]
-        passwords_for_report = [
-            r.plaintext for r in results.values()
-            if hasattr(r, "plaintext") and r.plaintext
-        ]
-        audit_summary = _gen_audit(passwords_for_report)
-
-        if report == "csv":
-            report_content = generate_csv_report(batch_results)
-        elif report == "html":
-            report_content = generate_html_dashboard(batch_results, audit_summary)
-        elif report == "markdown":
-            report_content = generate_audit_report(audit_summary, format="markdown")
-        else:
-            console.print(f"[red]Unknown report format: {report}[/]")
-            raise typer.Exit(code=1)
-
-        out_path = report_output or Path(f"batch_report.{report if report != 'markdown' else 'md'}")
-        save_report(report_content, out_path)
-        console.print(f"[green]Report saved to {out_path}[/]")
-
-
-@app.command()
 def osint(
     username: str = typer.Argument(..., help="Username to investigate"),
 ) -> None:
@@ -625,208 +128,360 @@ def osint(
 
 
 @app.command()
-def estimate(
-    hash_value: str = typer.Option(..., "--hash", "-H", help="Hash to estimate"),
-    wordlist: Path = typer.Option(Path("100K.txt"), "--wordlist", "-w", help="Wordlist file path"),
-    hash_type: str = typer.Option("auto", "--type", "-t", help="Hash type (auto, md5, sha1, etc.)"),
-    rules: str = typer.Option("quick", "--rules", "-r", help="Rules preset: none | quick | thorough"),
+def rank(
+    output: Path = typer.Option(..., "--output", "-o", help="Wordlist file to write (ranked, most-likely first)"),
+    limit: int = typer.Option(100_000, "--limit", "-n", help="Maximum candidates to write", min=1),
+    hash_type: str = typer.Option("", "--type", "-t", help="Hash type, to print the matching hashcat command"),
+    hashcat_mode: Optional[int] = typer.Option(None, "--hashcat-mode", "-m", help="Hashcat mode number (overrides --type for the printed command)"),
+    hash_file: str = typer.Option("hashes.txt", "--hash-file", help="Hash file name to show in the printed hashcat command"),
+    masks_out: Optional[Path] = typer.Option(None, "--masks", help="Also write a .hcmask file of brute-force masks (run with -a 3)"),
+    profile_name: str = typer.Option("", "--profile-name", help="Target first name"),
+    profile_lastname: str = typer.Option("", "--profile-lastname", help="Target last name"),
+    profile_birthdate: str = typer.Option("", "--profile-birthdate", help="Target birthdate (YYYY-MM-DD)"),
+    profile_nickname: str = typer.Option("", "--profile-nickname", help="Target nickname"),
+    profile_partner: str = typer.Option("", "--profile-partner", help="Partner name"),
+    profile_partner_birthdate: str = typer.Option("", "--profile-partner-birthdate", help="Partner birthdate (YYYY-MM-DD)"),
+    profile_pet: str = typer.Option("", "--profile-pet", help="Pet name"),
+    profile_child: str = typer.Option("", "--profile-child", help="Child name"),
+    profile_keywords: str = typer.Option("", "--profile-keywords", help="Comma-separated keywords"),
+    profile_numbers: str = typer.Option("", "--profile-numbers", help="Comma-separated special numbers"),
+    expand: bool = typer.Option(False, "--expand", help="Expand profile via LLM for cultural keywords"),
+    provider: str = typer.Option("", "--provider", envvar="SMARTCRACK_PROVIDER", help="LLM provider: gemini, openai, groq, together, openrouter"),
+    api_key: str = typer.Option("", "--api-key", envvar="SMARTCRACK_API_KEY", help="LLM API key"),
+    llm_base_url: str = typer.Option("", "--llm-base-url", envvar="SMARTCRACK_LLM_BASE_URL", help="Custom LLM base URL"),
+    llm_model: str = typer.Option("", "--llm-model", envvar="SMARTCRACK_LLM_MODEL", help="LLM model name"),
+    authorized: bool = typer.Option(False, "--authorized", envvar="SMARTCRACK_AUTHORIZED", help="Confirm you are authorised to test this target"),
 ) -> None:
-    """Estimate probability and time to crack a hash before running."""
+    """Rank a target profile into a top-N wordlist, then hand it to hashcat.
+
+    The cultural, person-specific candidates come out most-likely-first and run on the GPU
+    (hashcat -a 0), not a Python loop. Add --expand with an LLM provider for the cultural
+    word map; without one, the profile is expanded mechanically.
+    """
     _print_banner()
 
-    from smartcrack.estimator import estimate_crack
+    from smartcrack.authorization import assert_authorized
 
-    resolved_path = resolve_wordlist(wordlist)
+    try:
+        assert_authorized(assume_yes=authorized, notify=lambda m: console.print(f"[yellow]{m}[/]"))
+    except PermissionError:
+        console.print("[red]Authorisation not confirmed. Aborting.[/]")
+        raise typer.Exit(code=1) from None
+
+    profile = _profile_from_flags(
+        profile_name, profile_lastname, profile_birthdate, profile_nickname,
+        profile_partner, profile_partner_birthdate, profile_pet,
+        profile_child, profile_keywords, profile_numbers,
+    )
+    if profile is None:
+        console.print("[red]rank needs a target profile. Add at least --profile-name or --profile-keywords.[/]")
+        raise typer.Exit(code=1)
+
+    from smartcrack.knowledge_expander import _fallback_expand, expand_profile
+
+    expanded = None
+    if expand:
+        from smartcrack.providers import resolve_provider
+
+        resolved_url, resolved_key, resolved_model = resolve_provider(
+            provider=provider or None, api_key=api_key, base_url=llm_base_url, model=llm_model,
+        )
+        if resolved_key and resolved_url:
+            console.print(f"[bold]LLM:[/] {resolved_model} (expanding)")
+            expanded = expand_profile(
+                profile, LLMConfig(base_url=resolved_url, api_key=resolved_key, model=resolved_model)
+            )
+        else:
+            console.print("[yellow][!] --expand set but no LLM provider resolved; expanding mechanically.[/]")
+    if expanded is None:
+        expanded = _fallback_expand(profile)
+
+    from smartcrack.ranking import write_ranked_wordlist
+
+    console.print(f"[yellow][*] Ranking candidates (top {limit:,})...[/]")
+    count = write_ranked_wordlist(expanded, str(output), limit=limit)
+    console.print(f"[green][+] Wrote {count:,} ranked candidates to[/] [bold]{output}[/]")
+
+    mode = _resolve_hashcat_mode(hash_type, hashcat_mode)
+    if mode is None and hash_type:
+        console.print(f"[yellow][!] No hashcat mode known for type '{hash_type}'; fill -m yourself.[/]")
+
+    mode_str = str(mode) if mode is not None else "<mode>"
+    console.print("\n[bold]Run it on the GPU:[/]")
+    console.print(f"  [cyan]hashcat -m {mode_str} -a 0 {hash_file} {output}[/]")
+
+    mask_count = 0
+    if masks_out is not None:
+        from smartcrack.mask import masks_from_profile
+
+        masks = masks_from_profile(expanded)
+        masks_out.write_text("\n".join(masks) + ("\n" if masks else ""), encoding="utf-8")
+        mask_count = len(masks)
+        console.print(f"[green][+] Wrote {mask_count} masks to[/] [bold]{masks_out}[/]")
+        console.print(f"  [cyan]hashcat -m {mode_str} -a 3 {hash_file} {masks_out}[/]")
+
+    from smartcrack.run_log import log_run
+
+    log_run({"event": "rank", "candidates": count, "masks": mask_count, "hashcat_mode": mode})
+
+
+def _resolve_hashcat_mode(hash_type: str, hashcat_mode: Optional[int]) -> Optional[int]:
+    """Resolve a hashcat mode from an explicit -m or a --type name, or None."""
+    if hashcat_mode is not None:
+        return hashcat_mode
+    if not hash_type:
+        return None
+    from smartcrack.hashcat_compat import mode_for_hash_type
 
     type_map: dict[str, HashType] = {
-        "md5": HashType.MD5,
-        "sha1": HashType.SHA1,
-        "sha224": HashType.SHA224,
-        "sha256": HashType.SHA256,
-        "sha384": HashType.SHA384,
-        "sha512": HashType.SHA512,
-        "ntlm": HashType.NTLM,
-        "md5crypt": HashType.MD5CRYPT,
-        "sha256crypt": HashType.SHA256CRYPT,
-        "sha512crypt": HashType.SHA512CRYPT,
-        "phpass": HashType.PHPASS,
-        "wordpress": HashType.PHPASS,
-        "drupal7": HashType.DRUPAL7,
-        "mysql": HashType.MYSQL41,
-        "mssql": HashType.MSSQL2012,
-        "django": HashType.DJANGO_PBKDF2,
-        "bcrypt": HashType.BCRYPT,
-        "argon2": HashType.ARGON2,
-        "scrypt": HashType.SCRYPT,
-        "yescrypt": HashType.YESCRYPT,
-        "netntlmv2": HashType.NETNTLMV2,
-        "kerberos": HashType.KERBEROS_TGS,
-        "dcc2": HashType.DCC2,
+        "md5": HashType.MD5, "sha1": HashType.SHA1, "sha256": HashType.SHA256,
+        "sha512": HashType.SHA512, "ntlm": HashType.NTLM, "bcrypt": HashType.BCRYPT,
+        "md5crypt": HashType.MD5CRYPT, "sha256crypt": HashType.SHA256CRYPT,
+        "sha512crypt": HashType.SHA512CRYPT, "phpass": HashType.PHPASS,
+        "wordpress": HashType.PHPASS, "mysql": HashType.MYSQL41,
+        "netntlmv2": HashType.NETNTLMV2, "kerberos": HashType.KERBEROS_TGS,
     }
-
-    resolved_type: HashType
-    if hash_type.lower() == "auto":
-        candidates_id = identify_hash(hash_value)
-        resolved_type = candidates_id[0][0] if candidates_id else HashType.UNKNOWN
-    else:
-        resolved_type = type_map.get(hash_type.lower(), HashType.UNKNOWN)
-
-    target = HashTarget(hash_value=hash_value, hash_type=resolved_type)
-    est = estimate_crack(target, resolved_path, rules_preset=rules)
-
-    # Build Rich table
-    table = Table(title="Crack Estimate", border_style="cyan", show_header=True)
-    table.add_column("Metric", style="bold")
-    table.add_column("Value", justify="right")
-
-    table.add_row("Hash Type", est.hash_type.name)
-    table.add_row("Wordlist Size", f"{est.wordlist_size:,}")
-
-    dict_pct = f"{est.dictionary_probability * 100:.1f}%"
-    if est.dictionary_probability >= 0.5:
-        dict_pct = f"[green]{dict_pct}[/green]"
-    elif est.dictionary_probability >= 0.1:
-        dict_pct = f"[yellow]{dict_pct}[/yellow]"
-    else:
-        dict_pct = f"[red]{dict_pct}[/red]"
-    table.add_row("Dictionary Probability", dict_pct)
-    table.add_row("Dictionary ETA", _format_eta(est.dictionary_eta))
-
-    rules_pct = f"{est.rules_probability * 100:.1f}%"
-    if est.rules_probability >= 0.5:
-        rules_pct = f"[green]{rules_pct}[/green]"
-    elif est.rules_probability >= 0.1:
-        rules_pct = f"[yellow]{rules_pct}[/yellow]"
-    else:
-        rules_pct = f"[red]{rules_pct}[/red]"
-    table.add_row("Rules Probability", rules_pct)
-    table.add_row("Rules ETA", _format_eta(est.rules_eta))
-
-    if est.mask_eta is not None:
-        table.add_row("Mask ETA", _format_eta(est.mask_eta))
-
-    if est.hibp_seen_count is not None:
-        hibp_str = f"{est.hibp_seen_count:,}"
-        if est.hibp_seen_count > 0:
-            hibp_str = f"[red]{hibp_str} times[/red]"
-        else:
-            hibp_str = "[green]Not seen[/green]"
-        table.add_row("HIBP Breaches", hibp_str)
-
-    console.print()
-    console.print(table)
-    console.print()
-    console.print(f"[bold]Recommendation:[/] {est.recommendation}")
+    mapped = type_map.get(hash_type.lower())
+    return mode_for_hash_type(mapped) if mapped is not None else None
 
 
-def _format_eta(seconds: float) -> str:
-    """Format seconds into a human-readable ETA string."""
-    if seconds < 0.001:
-        return "<1ms"
-    if seconds < 1:
-        return f"{seconds * 1000:.0f}ms"
-    if seconds < 60:
-        return f"{seconds:.1f}s"
-    if seconds < 3600:
-        minutes = seconds / 60
-        return f"{minutes:.1f}m"
-    if seconds < 86400:
-        hours = seconds / 3600
-        return f"{hours:.1f}h"
-    days = seconds / 86400
-    if days < 365:
-        return f"{days:.0f}d"
-    years = days / 365
-    return f"{years:.1f}y"
+@app.command(name="compile")
+def compile_rules(
+    cracked: Optional[Path] = typer.Option(None, "--cracked", "-c", help="File of already-cracked plaintexts, one per line"),
+    potfile: Optional[Path] = typer.Option(None, "--potfile", "-p", help="Hashcat potfile (hash:plain) of this engagement's cracks"),
+    rules_out: Path = typer.Option(Path("org.rule"), "--rules-out", help="Hashcat rule file to write"),
+    masks_out: Path = typer.Option(Path("org.hcmask"), "--masks-out", help="Hashcat mask file to write"),
+    tokens_out: Path = typer.Option(Path("org_tokens.txt"), "--tokens-out", help="Org base-token wordlist to write"),
+    org_tokens: str = typer.Option("", "--org-tokens", help="Comma-separated org vocabulary (company, product, team)"),
+    base_wordlist: str = typer.Option("rockyou.txt", "--base-wordlist", help="Base wordlist name to show in the printed hashcat command"),
+    hash_file: str = typer.Option("still_open.txt", "--hash-file", help="Remaining-hashes file name for the printed command"),
+    hash_type: str = typer.Option("", "--type", "-t", help="Hash type, to print the matching hashcat mode"),
+    hashcat_mode: Optional[int] = typer.Option(None, "--hashcat-mode", "-m", help="Hashcat mode number (overrides --type)"),
+    top_rules: int = typer.Option(200, "--top-rules", help="Keep the top-N most productive rules", min=1),
+    top_masks: int = typer.Option(16, "--top-masks", help="Keep the top-N digit-tail masks", min=1),
+    authorized: bool = typer.Option(False, "--authorized", envvar="SMARTCRACK_AUTHORIZED", help="Confirm you are authorised to test this target"),
+) -> None:
+    """Summarise an engagement's cracks for the report, and build an org-vocabulary token list.
+
+    Mid-engagement you crack the easy hashes with hashcat + rockyou + a stock rule set for free.
+    Feed those cracks here: SmartCrack reads how this org mangles base words (case, separator,
+    number, suffix), ranks the habits by how many cracks each explains, and writes a hashcat rule
+    file, a mask file and an org base-token list for the writeup. Note the rule set is a REPORT
+    summary of the habits seen, not a cracking edge on the hashes still open: `smartcrack bench
+    policy --split difficulty` shows those learned habits do not transfer to the hard remainder.
+    For GPU time on the still-open hashes, use `smartcrack prune`.
+    """
+    _print_banner()
+
+    from smartcrack.authorization import assert_authorized
+
+    try:
+        assert_authorized(assume_yes=authorized, notify=lambda m: console.print(f"[yellow]{m}[/]"))
+    except PermissionError:
+        console.print("[red]Authorisation not confirmed. Aborting.[/]")
+        raise typer.Exit(code=1) from None
+
+    # Gather the cracked plaintexts and any usernames (potfile left side) for org tokens.
+    plaintexts: list[str] = []
+    usernames: list[str] = []
+    if potfile is not None:
+        from smartcrack.hashcat_compat import parse_potfile
+
+        for left, plain in parse_potfile(potfile):
+            plaintexts.append(plain)
+            if left and left.isalpha():
+                usernames.append(left.lower())
+    if cracked is not None:
+        plaintexts.extend(
+            line.strip() for line in cracked.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()
+        )
+    if not plaintexts:
+        console.print("[red]compile needs cracks. Add --cracked <file> or --potfile <file>.[/]")
+        raise typer.Exit(code=1)
+
+    from smartcrack.rulegen import synthesise_masks, synthesise_rules, write_rule_file
+
+    ranked = synthesise_rules(plaintexts, top_k=top_rules)
+    if not ranked:
+        console.print("[red]No single-token shapes found in those cracks; nothing to compile.[/]")
+        raise typer.Exit(code=1)
+    n_rules = write_rule_file(rules_out, ranked, source=f"{len(plaintexts)} engagement cracks")
+
+    masks = synthesise_masks(plaintexts, top_k=top_masks)
+    masks_out.write_text("\n".join(m for m, _ in masks) + ("\n" if masks else ""), encoding="utf-8")
+
+    tokens = list(dict.fromkeys(
+        [t.strip().lower() for t in org_tokens.split(",") if t.strip()] + usernames
+    ))
+    tokens_out.write_text("\n".join(tokens) + ("\n" if tokens else ""), encoding="utf-8")
+
+    console.print(f"\n[green][+][/] {n_rules} ranked rules -> [bold]{rules_out}[/]  (top: {ranked[0].rule}, seen {ranked[0].count}x)")
+    console.print(f"[green][+][/] {len(masks)} digit-tail masks -> [bold]{masks_out}[/]")
+    console.print(f"[green][+][/] {len(tokens)} org base tokens -> [bold]{tokens_out}[/]")
+
+    mode = _resolve_hashcat_mode(hash_type, hashcat_mode)
+    mode_str = str(mode) if mode is not None else "<mode>"
+    console.print("\n[bold]For the report, the habit summary runs as:[/]")
+    console.print(f"  [cyan]hashcat -m {mode_str} -a 0 {hash_file} {base_wordlist} -r {rules_out} --loopback[/]")
+    if tokens:
+        console.print(f"  [cyan]hashcat -m {mode_str} -a 0 {hash_file} {tokens_out} -r {rules_out}[/]")
+    if masks:
+        console.print(f"  [cyan]hashcat -m {mode_str} -a 6 {hash_file} {base_wordlist} {masks_out}[/]")
+
+    from smartcrack.run_log import log_run
+
+    log_run({"event": "compile", "cracks": len(plaintexts), "rules": n_rules, "masks": len(masks), "tokens": len(tokens)})
 
 
 @app.command()
-def export(
-    input: Path = typer.Option(..., "--input", "-i", help="Session JSON file or potfile to import"),
-    format: str = typer.Option("html", "--format", "-f", help="Output format: csv, html, markdown"),
-    output: Path = typer.Option(..., "--output", "-o", help="Output file path"),
+def prune(
+    rules: Path = typer.Option(..., "--rules", "-r", help="Hashcat rule file you already run (OneRule, dive, best64, ...)"),
+    policy: str = typer.Option(..., "--policy", help="Target's enforced policy: '<minlen>[:uld|:Nof4]', e.g. 8:3of4"),
+    wordlist: Optional[Path] = typer.Option(None, "--wordlist", "-w", help="Base wordlist to prune (its head is used)"),
+    corpus: Optional[Path] = typer.Option(None, "--corpus", help="Breach corpus to take lowercase base words from, if no --wordlist"),
+    base_size: int = typer.Option(50_000, "--base-size", help="How many base words (from the head) to process", min=1),
+    out_dir: Path = typer.Option(Path("pruned"), "--out-dir", "-o", help="Directory for the policy-compliant sub-attacks"),
+    hash_file: str = typer.Option("still_open.txt", "--hash-file", help="Remaining-hashes file name for the printed command"),
+    hash_type: str = typer.Option("", "--type", "-t", help="Hash type, to print the matching hashcat mode"),
+    hashcat_mode: Optional[int] = typer.Option(None, "--hashcat-mode", "-m", help="Hashcat mode number (overrides --type)"),
+    authorized: bool = typer.Option(False, "--authorized", envvar="SMARTCRACK_AUTHORIZED", help="Confirm you are authorised to test this target"),
 ) -> None:
-    """Export cracking results as CSV, HTML dashboard, or Markdown report."""
+    """Prune a dict+rules attack to the target's enforced policy, for slow or salted hashes.
+
+    A `-a 0` attack hashes every `rule(base)` candidate, including the ones the target's policy
+    makes impossible (too short, missing a required class). On bcrypt, NetNTLMv2, Kerberos, WPA,
+    KeePass or Office, where each candidate costs real GPU time, those are pure waste. Give this the
+    rule file you already run and the enforced policy (from `net accounts` or the GPO) and it splits
+    the attack into policy-compliant sub-attacks, dropping only candidates it can PROVE violate the
+    policy. A crack the policy allows is never lost. Keep one unpruned pass for legacy and service
+    accounts the policy does not govern.
+    """
     _print_banner()
 
-    if not input.exists():
-        console.print(f"[red]Error: input file not found: {input}[/]")
+    from smartcrack.authorization import assert_authorized
+
+    try:
+        assert_authorized(assume_yes=authorized, notify=lambda m: console.print(f"[yellow]{m}[/]"))
+    except PermissionError:
+        console.print("[red]Authorisation not confirmed. Aborting.[/]")
+        raise typer.Exit(code=1) from None
+
+    from smartcrack.plugins.rule_parser import parse_rule_file
+    from smartcrack.policyprune import parse_policy, prune_attack, write_plan
+
+    try:
+        pol = parse_policy(policy)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from None
+
+    rule_list = parse_rule_file(rules)
+    if not rule_list:
+        console.print(f"[red]No rules found in {rules}.[/]")
+        raise typer.Exit(code=1)
+
+    if wordlist is not None:
+        base = [
+            w.strip()
+            for w in wordlist.read_text(encoding="utf-8", errors="replace").splitlines()
+            if w.strip()
+        ][:base_size]
+    elif corpus is not None:
+        from smartcrack.bench.policy import base_wordlist
+
+        head = corpus.read_text(encoding="latin-1").splitlines()[: base_size * 15]
+        base = base_wordlist(head, size=base_size)
+    else:
+        console.print("[red]prune needs base words. Add --wordlist <file> or --corpus <file>.[/]")
+        raise typer.Exit(code=1)
+    if not base:
+        console.print("[red]No base words to process.[/]")
+        raise typer.Exit(code=1)
+
+    plan = prune_attack(base, rule_list, pol)
+    mode = _resolve_hashcat_mode(hash_type, hashcat_mode)
+    commands = write_plan(plan, out_dir, hash_file=hash_file, mode=mode)
+
+    console.print(f"\n[bold]Policy:[/] {pol.label}   [bold]base words:[/] {len(base):,}   [bold]rules:[/] {plan.rules_total}")
+    if plan.rules_unresolvable:
+        console.print(
+            f"[dim]{plan.rules_unresolvable} rule(s) use operators this pruner cannot resolve; "
+            f"they are kept in every sub-attack so no crack is lost.[/]"
+        )
+    console.print(
+        f"[green][+][/] pruned [bold]{plan.pruned_fraction:.1%}[/] of the keyspace "
+        f"({plan.pruned_candidates:,} of {plan.full_candidates:,} candidates cannot satisfy the policy), "
+        f"zero in-policy cracks lost"
+    )
+    console.print(f"[green][+][/] {len(plan.partitions)} policy-compliant sub-attack(s) -> [bold]{out_dir}[/]")
+    console.print("\n[bold]Run these, in order (most candidates first):[/]")
+    for cmd in commands:
+        console.print(f"  [cyan]{cmd}[/]")
+    console.print("[dim]then one unpruned pass for legacy/service accounts the policy does not govern.[/]")
+
+    from smartcrack.run_log import log_run
+
+    log_run({
+        "event": "prune",
+        "policy": pol.label,
+        "base": len(base),
+        "rules": plan.rules_total,
+        "pruned_fraction": round(plan.pruned_fraction, 4),
+        "partitions": len(plan.partitions),
+    })
+
+
+@app.command()
+def analyze(
+    potfile: Path = typer.Option(..., "--potfile", "-p", help="Hashcat potfile path"),
+) -> None:
+    """Analyse the passwords in a hashcat potfile for the engagement report."""
+    _print_banner()
+
+    if not potfile.exists():
+        console.print(f"[red]Potfile not found: {potfile}[/]")
         raise typer.Exit(code=1)
 
     from smartcrack.analysis import generate_audit_summary
-    from smartcrack.report import (
-        generate_csv_report,
-        generate_html_dashboard,
-        save_report,
-    )
+    from smartcrack.hashcat_compat import parse_potfile
 
-    results: list[tuple[str, CrackResult]] = []
-    raw_text = input.read_text(encoding="utf-8")
+    entries = parse_potfile(potfile)
+    if not entries:
+        console.print("[yellow]No entries found in potfile.[/]")
+        raise typer.Exit(code=0)
 
-    if raw_text.strip().startswith("{"):
-        import json as _json
-
-        data = _json.loads(raw_text)
-        session_result = data.get("result")
-        target_data = data.get("target", {})
-        hash_value = target_data.get("hash_value", "unknown")
-
-        if session_result and session_result.get("found"):
-            from smartcrack.session import _crack_result_from_dict
-
-            cr = _crack_result_from_dict(session_result)
-            results.append((hash_value, cr))
-        else:
-            cr = CrackResult(
-                found=False,
-                attempts=session_result.get("attempts", 0) if session_result else 0,
-                duration_seconds=session_result.get("duration_seconds", 0.0) if session_result else 0.0,
-            )
-            results.append((hash_value, cr))
-    else:
-        for line in raw_text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if ":" in line:
-                hash_val, plaintext = line.split(":", 1)
-                results.append((
-                    hash_val.strip(),
-                    CrackResult(
-                        found=True,
-                        plaintext=plaintext.strip(),
-                        hash_type=None,
-                        attempts=0,
-                        duration_seconds=0.0,
-                    ),
-                ))
-
-    passwords = [r.plaintext for _, r in results if r.found and r.plaintext]
+    passwords = [plaintext for _, plaintext in entries]
     summary = generate_audit_summary(passwords)
 
-    if format == "csv":
-        content = generate_csv_report(results)
-    elif format == "html":
-        content = generate_html_dashboard(results, summary)
-    elif format == "markdown":
-        from smartcrack.report import generate_audit_report
+    console.print(f"[bold]Analyzed {summary.total} passwords[/]\n")
+    console.print(f"  Average entropy: [bold]{summary.avg_entropy:.1f}[/] bits")
+    console.print(f"  Policy failures: [bold]{summary.policy_failures}[/]/{summary.total}")
 
-        content = generate_audit_report(summary, format="markdown")
-    else:
-        console.print(f"[red]Unsupported format: {format}. Use csv, html, or markdown.[/]")
-        raise typer.Exit(code=1)
+    if summary.strength_distribution:
+        console.print("\n[bold]Strength Distribution:[/]")
+        for strength, count in sorted(summary.strength_distribution.items()):
+            pct = count / summary.total * 100
+            bar = "#" * int(pct / 2)
+            console.print(f"  {strength:12s} {count:4d} ({pct:5.1f}%) {bar}")
 
-    save_report(content, output)
-    console.print(f"[green]Report saved to {output}[/]")
-    console.print(f"[dim]Format: {format} | Results: {len(results)} | Cracked: {len(passwords)}[/]")
+    if summary.pattern_distribution:
+        console.print("\n[bold]Patterns:[/]")
+        for pattern, count in sorted(summary.pattern_distribution.items(), key=lambda x: -x[1]):
+            console.print(f"  {pattern}: {count}")
+
+    if summary.recommendations:
+        console.print("\n[bold]Recommendations:[/]")
+        for rec in summary.recommendations:
+            console.print(f"  [yellow]![/] {rec}")
 
 
 @app.command()
 def doctor() -> None:
-    """Check system readiness and diagnose configuration issues."""
+    """Check system readiness: Python, the hashcat binary, wordlists and LLM config."""
     _print_banner()
 
     import os
+    import shutil
     import sys
 
     from rich.table import Table
@@ -842,6 +497,13 @@ def doctor() -> None:
         "Python Version",
         "[green]PASS[/]" if py_ok else "[red]FAIL[/]",
         f"{py_ver} {'(>= 3.10 required)' if not py_ok else ''}",
+    )
+
+    hashcat_path = shutil.which("hashcat")
+    table.add_row(
+        "hashcat",
+        "[green]PASS[/]" if hashcat_path else "[red]FAIL[/]",
+        f"{hashcat_path}" if hashcat_path else "NOT FOUND: SmartCrack plans attacks, hashcat runs them (install it)",
     )
 
     try:
@@ -888,203 +550,14 @@ def doctor() -> None:
         label = pinfo.name if pinfo else resolved_url
         table.add_row("LLM Config", "[green]PASS[/]", f"{label} ({resolved_model})")
     elif llm_key:
-        table.add_row("LLM Config", "[yellow]WARN[/]", "Key set but provider unknown — use SMARTCRACK_PROVIDER")
+        table.add_row("LLM Config", "[yellow]WARN[/]", "Key set but provider unknown: use SMARTCRACK_PROVIDER")
     else:
         table.add_row(
             "LLM Config", "[dim]SKIP[/]",
             "Not configured. Set SMARTCRACK_API_KEY + SMARTCRACK_PROVIDER (gemini, openai, groq)",
         )
 
-    for dep_name in ("bcrypt", "argon2"):
-        try:
-            __import__(dep_name if dep_name != "argon2" else "argon2")
-            table.add_row(f"Optional: {dep_name}", "[green]PASS[/]", "installed")
-        except ImportError:
-            table.add_row(f"Optional: {dep_name}", "[yellow]WARN[/]", "not installed")
-
     console.print(table)
-
-
-@app.command()
-def quickstart(
-    demo: bool = typer.Option(True, "--demo/--no-demo", help="Run demo crack automatically"),
-) -> None:
-    """Interactive quickstart wizard for first-time users."""
-    _print_banner()
-    import hashlib
-
-    console.print("[bold]Welcome to SmartCrack![/]\n")
-    console.print("This wizard will walk you through your first hash crack.\n")
-
-    hash_input = typer.prompt(
-        "Enter a hash to crack (or press Enter for a demo)",
-        default="",
-        show_default=False,
-    )
-
-    if not hash_input:
-        demo_password = "password123"
-        hash_input = hashlib.md5(demo_password.encode()).hexdigest()
-        console.print(f"\n[dim]Generated demo MD5 hash of '{demo_password}':[/]")
-        console.print(f"[bold]{hash_input}[/]\n")
-
-    if demo:
-        console.print("[yellow]Running smart crack...[/]\n")
-
-        resolved_path = resolve_wordlist(Path("100K.txt"))
-        target = HashTarget(hash_value=hash_input, hash_type=HashType.UNKNOWN)
-
-        candidates_id = identify_hash(hash_input)
-        if candidates_id:
-            target = HashTarget(
-                hash_value=hash_input,
-                hash_type=candidates_id[0][0],
-            )
-            console.print(f"[bold]Detected type:[/] {candidates_id[0][0].name}\n")
-
-        plans = plan_attacks(wordlist_path=resolved_path, rules_preset="quick")
-        result = run_orchestrated(target=target, plans=plans)
-
-        if result.found:
-            console.print(f"\n[green][+] Cracked:[/] [bold]{result.plaintext}[/]")
-            if result.hash_type:
-                console.print(f"[green][+] Algorithm:[/] {result.hash_type.name}")
-            console.print(f"[green][+] Attempts:[/] {result.attempts:,}")
-            console.print(f"[green][+] Time:[/] {result.duration_seconds:.2f}s")
-        else:
-            console.print(f"\n[red][-] Not found after {result.attempts:,} attempts[/]")
-
-    console.print("\n[bold]Next steps:[/]")
-    console.print("  1. Try your own hash:  [cyan]smartcrack smart -H <hash>[/]")
-    console.print("  2. Batch crack a file: [cyan]smartcrack batch -f hashes.txt[/]")
-    console.print("  3. Add target profile: [cyan]smartcrack smart -H <hash> --profile-name John[/]")
-    console.print("  4. Export a report:    [cyan]smartcrack export -i session.json -o report.html[/]")
-    console.print("  5. Check your setup:   [cyan]smartcrack doctor[/]")
-
-
-@app.command()
-def analyze(
-    potfile: Path = typer.Option(..., "--potfile", "-p", help="Hashcat potfile path"),
-    report_format: str = typer.Option("", "--report", help="Generate report: csv, html, markdown"),
-    report_output: Optional[Path] = typer.Option(None, "--report-output", "-o", help="Report output path"),
-) -> None:
-    """Analyze passwords from a hashcat potfile."""
-    _print_banner()
-
-    if not potfile.exists():
-        console.print(f"[red]Potfile not found: {potfile}[/]")
-        raise typer.Exit(code=1)
-
-    from smartcrack.analysis import generate_audit_summary
-    from smartcrack.hashcat_compat import parse_potfile
-
-    entries = parse_potfile(potfile)
-    if not entries:
-        console.print("[yellow]No entries found in potfile.[/]")
-        raise typer.Exit(code=0)
-
-    passwords = [plaintext for _, plaintext in entries]
-    summary = generate_audit_summary(passwords)
-
-    console.print(f"[bold]Analyzed {summary.total} passwords[/]\n")
-    console.print(f"  Average entropy: [bold]{summary.avg_entropy:.1f}[/] bits")
-    console.print(f"  Policy failures: [bold]{summary.policy_failures}[/]/{summary.total}")
-
-    if summary.strength_distribution:
-        console.print("\n[bold]Strength Distribution:[/]")
-        for strength, count in sorted(summary.strength_distribution.items()):
-            pct = count / summary.total * 100
-            bar = "#" * int(pct / 2)
-            console.print(f"  {strength:12s} {count:4d} ({pct:5.1f}%) {bar}")
-
-    if summary.pattern_distribution:
-        console.print("\n[bold]Patterns:[/]")
-        for pattern, count in sorted(summary.pattern_distribution.items(), key=lambda x: -x[1]):
-            console.print(f"  {pattern}: {count}")
-
-    if summary.recommendations:
-        console.print("\n[bold]Recommendations:[/]")
-        for rec in summary.recommendations:
-            console.print(f"  [yellow]![/] {rec}")
-
-    if report_format:
-        from smartcrack.report import (
-            generate_audit_report,
-            generate_csv_report,
-            generate_html_dashboard,
-            save_report,
-        )
-
-        crack_results: list[tuple[str, CrackResult]] = [
-            (h, CrackResult(found=True, plaintext=p, hash_type=None, attempts=0, duration_seconds=0.0))
-            for h, p in entries
-        ]
-
-        if report_format == "csv":
-            content = generate_csv_report(crack_results)
-        elif report_format == "html":
-            content = generate_html_dashboard(crack_results, summary)
-        elif report_format == "markdown":
-            content = generate_audit_report(summary, format="markdown")
-        else:
-            console.print(f"[red]Unknown report format: {report_format}[/]")
-            raise typer.Exit(code=1)
-
-        out = report_output or Path(f"analyze_report.{report_format if report_format != 'markdown' else 'md'}")
-        save_report(content, out)
-        console.print(f"\n[green]Report saved to {out}[/]")
-
-
-@rainbow_app.command("build")
-def rainbow_build(
-    wordlist: Path = typer.Option(..., "--wordlist", "-w", help="Wordlist file path"),
-    hash_type: str = typer.Option("md5", "--type", "-t", help="Hash type (md5, sha1, sha256, etc.)"),
-    output: Path = typer.Option(..., "--output", "-o", help="Output rainbow table file path"),
-) -> None:
-    """Build a rainbow table from a wordlist."""
-    _print_banner()
-
-    type_map: dict[str, HashType] = {
-        "md5": HashType.MD5,
-        "sha1": HashType.SHA1,
-        "sha224": HashType.SHA224,
-        "sha256": HashType.SHA256,
-        "sha384": HashType.SHA384,
-        "sha512": HashType.SHA512,
-        "ntlm": HashType.NTLM,
-    }
-
-    resolved_type = type_map.get(hash_type.lower())
-    if resolved_type is None:
-        console.print(f"[red]Unsupported hash type: {hash_type}[/]")
-        raise typer.Exit(code=1)
-
-    from smartcrack.rainbow import build_rainbow_table
-
-    console.print(f"[bold]Wordlist:[/] {wordlist}")
-    console.print(f"[bold]Hash type:[/] {resolved_type.name}")
-    console.print(f"[bold]Output:[/] {output}")
-    console.print("[yellow]Building...[/]")
-
-    count = build_rainbow_table(wordlist, resolved_type, output)
-    console.print(f"[green][+] Built rainbow table with {count:,} entries[/]")
-
-
-@rainbow_app.command("lookup")
-def rainbow_lookup(
-    hash_value: str = typer.Option(..., "--hash", "-H", help="Hash to look up"),
-    table: Path = typer.Option(..., "--table", "-T", help="Rainbow table file path"),
-) -> None:
-    """Look up a hash in a rainbow table."""
-    _print_banner()
-
-    from smartcrack.rainbow import lookup_rainbow_table
-
-    result = lookup_rainbow_table(hash_value, table)
-    if result is not None:
-        console.print(f"[green][+] Found:[/] [bold]{result}[/]")
-    else:
-        console.print("[red][-] Not found in rainbow table[/]")
 
 
 if __name__ == "__main__":

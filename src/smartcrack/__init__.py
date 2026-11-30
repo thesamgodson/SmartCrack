@@ -1,3 +1,3 @@
-"""SmartCrack — Intelligent hash cracking platform."""
+"""SmartCrack: a hashcat attack-planner for authorised work."""
 
-__version__ = "4.0.0"
+__version__ = "2.0.0"

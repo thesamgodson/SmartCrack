@@ -1,0 +1,5 @@
+# HARNESS SMOKE TEST ONLY - hand-authored pairs to prove the ablation plumbing runs.
+# These are NOT real (profile, password) pairs and NO result may be claimed from them.
+{"password": "Arsenal1990!", "label": "smoke-1", "profile": {"first_name": "Daniel", "birthdate": "1990-05-02", "keywords": ["arsenal", "football"]}}
+{"password": "Highbury90", "label": "smoke-2", "profile": {"first_name": "Daniel", "birthdate": "1990-05-02", "keywords": ["arsenal"]}}
+{"password": "Pikachu25", "label": "smoke-3", "profile": {"nickname": "ash", "keywords": ["pokemon"], "special_numbers": ["25"]}}

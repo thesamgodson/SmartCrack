@@ -260,20 +260,41 @@ def generate_from_expanded(expanded: ExpandedProfile) -> Iterator[str]:
 
 
 def _explode_numbers(numbers: tuple[str, ...]) -> tuple[str, ...]:
-    """Extract every meaningful numeric substring from each number."""
-    result: set[str] = set()
+    """Return the numbers worth trying, most likely first.
+
+    Ordering here sets guess order downstream, so four-digit years (the birth year and
+    the years around it) come first, then the raw numbers as given, then two-digit year
+    forms, then anything else. We deliberately drop the old behaviour that exploded every
+    number into all of its one-and-two-digit substrings plus "0X" padding: those few
+    dozen fragments (``0``, ``00``, ``01`` ...) dominated the early guesses and pushed
+    real candidates like ``2024`` or the birth year far down the list.
+    """
+    four_digit_years: list[str] = []
+    given: list[str] = []
+    two_digit_years: list[str] = []
+    other: list[str] = []
     for num in numbers:
-        result.add(num)
-        digits_only = "".join(c for c in num if c.isdigit())
-        if not digits_only:
+        if num and num not in given:
+            given.append(num)
+        digits = "".join(c for c in num if c.isdigit())
+        if not digits:
             continue
-        for length in range(1, min(len(digits_only), 5) + 1):
-            for start in range(len(digits_only) - length + 1):
-                sub = digits_only[start:start + length]
-                result.add(sub)
-                if len(sub) == 1:
-                    result.add(f"0{sub}")
-    return tuple(sorted(result))
+        if len(digits) == 4 and 1900 <= int(digits) <= 2099:
+            if digits not in four_digit_years:
+                four_digit_years.append(digits)
+            short_year = digits[2:]  # 1990 -> 90
+            if short_year not in two_digit_years:
+                two_digit_years.append(short_year)
+        elif len(digits) == 2 and num not in two_digit_years:
+            two_digit_years.append(num)
+        elif digits != num and digits not in other:
+            other.append(digits)
+    ordered: list[str] = []
+    for group in (four_digit_years, given, two_digit_years, other):
+        for n in group:
+            if n and n not in ordered:
+                ordered.append(n)
+    return tuple(ordered)
 
 
 def _case_variants(token: str) -> tuple[str, ...]:

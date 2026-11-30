@@ -61,6 +61,14 @@ def resolve_hashcat_mode(mode: int) -> HashType:
     return HASHCAT_MODES[mode]
 
 
+def mode_for_hash_type(hash_type: HashType) -> int | None:
+    """Return the hashcat mode number for a hash type, or None if hashcat has no mode for it."""
+    for mode, mapped in HASHCAT_MODES.items():
+        if mapped == hash_type:
+            return mode
+    return None
+
+
 def parse_potfile(path: Path) -> list[tuple[str, str]]:
     results: list[tuple[str, str]] = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():

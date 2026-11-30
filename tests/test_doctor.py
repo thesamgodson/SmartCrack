@@ -1,4 +1,4 @@
-"""Tests for the doctor and quickstart commands."""
+"""Tests for the doctor command."""
 
 from __future__ import annotations
 
@@ -26,13 +26,6 @@ class TestDoctorCommand:
         result = runner.invoke(app, ["doctor"])
         assert "CPU" in result.output or "core" in result.output.lower()
 
-    def test_doctor_checks_optional_deps(self) -> None:
+    def test_doctor_checks_for_hashcat(self) -> None:
         result = runner.invoke(app, ["doctor"])
-        assert "bcrypt" in result.output or "argon2" in result.output
-
-
-class TestQuickstartCommand:
-    def test_quickstart_command_exists(self) -> None:
-        result = runner.invoke(app, ["quickstart", "--help"])
-        assert result.exit_code == 0
-        assert "quickstart" in result.output.lower() or "demo" in result.output.lower() or "wizard" in result.output.lower()
+        assert "hashcat" in result.output.lower()

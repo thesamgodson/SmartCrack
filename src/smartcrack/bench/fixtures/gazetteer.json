@@ -1,0 +1,35 @@
+{
+  "_about": "Pre-registered ground-truth gazetteer for the cultural-token coverage study. Each entry is a real-world interest with its insider lexicon: tokens a fan of that subject plausibly has in their mental vocabulary (players, places, chants, characters). These are objective real-world entities, not derived from SmartCrack. The list is deliberately famous-entity-skewed, which makes the measured wordlist gap a LOWER bound: famous tokens are the MOST likely to already sit in a breach wordlist, so any residual edge here understates the effect for deeper cuts. See PROTOCOL.md.",
+  "entries": [
+    {
+      "seed": "arsenal-fc",
+      "keywords": ["arsenal", "football"],
+      "tokens": ["bergkamp", "henry", "highbury", "emirates", "gunners", "coyg", "wenger", "vieira", "pires", "adams", "ozil", "saka", "invincibles"]
+    },
+    {
+      "seed": "liverpool-fc",
+      "keywords": ["liverpool", "football"],
+      "tokens": ["gerrard", "anfield", "ynwa", "klopp", "salah", "dalglish", "shankly", "kop", "fowler", "rush", "mane"]
+    },
+    {
+      "seed": "manchester-united",
+      "keywords": ["manchester united", "football"],
+      "tokens": ["cantona", "oldtrafford", "ferguson", "beckham", "giggs", "scholes", "rooney", "busby", "reddevils", "keane"]
+    },
+    {
+      "seed": "metallica",
+      "keywords": ["metallica", "metal"],
+      "tokens": ["hetfield", "ulrich", "hammett", "sandman", "puppets", "lightning", "whiplash", "trujillo", "blackalbum"]
+    },
+    {
+      "seed": "pokemon",
+      "keywords": ["pokemon", "gaming"],
+      "tokens": ["pikachu", "charizard", "bulbasaur", "squirtle", "mewtwo", "pokeball", "ashketchum", "eevee", "snorlax"]
+    },
+    {
+      "seed": "star-wars",
+      "keywords": ["star wars", "movies"],
+      "tokens": ["skywalker", "vader", "yoda", "chewbacca", "millennium", "tatooine", "lightsaber", "palpatine", "obiwan"]
+    }
+  ]
+}

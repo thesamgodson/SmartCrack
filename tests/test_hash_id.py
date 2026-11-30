@@ -394,3 +394,29 @@ class TestUnknown:
         # 33 hex chars — valid hex but unknown length
         results = identify_hash("d41d8cd98f00b204e9800998ecf8427e0")
         assert results == [(HashType.UNKNOWN, pytest.approx(0.0))]
+
+
+class TestResolveDetectedTypes:
+    def test_ambiguous_32hex_is_unknown_with_md5_and_ntlm_as_alternatives(self) -> None:
+        from smartcrack.hash_id import resolve_detected_types
+
+        primary, possible = resolve_detected_types("d41d8cd98f00b204e9800998ecf8427e")
+        assert primary == HashType.UNKNOWN  # so the cracker tries every algorithm
+        assert HashType.MD5 in possible
+        assert HashType.NTLM in possible
+
+    def test_unambiguous_type_has_no_alternatives(self) -> None:
+        from smartcrack.hash_id import resolve_detected_types
+
+        primary, possible = resolve_detected_types(
+            "$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
+        )
+        assert primary == HashType.BCRYPT
+        assert possible == ()
+
+    def test_garbage_resolves_to_unknown(self) -> None:
+        from smartcrack.hash_id import resolve_detected_types
+
+        primary, possible = resolve_detected_types("not-a-hash")
+        assert primary == HashType.UNKNOWN
+        assert possible == ()

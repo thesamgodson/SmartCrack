@@ -140,3 +140,27 @@ def identify_hash(hash_value: str) -> list[tuple[HashType, float]]:
         return [(HashType.LM, 0.7), (HashType.UNKNOWN, 0.3)]
 
     return [(HashType.UNKNOWN, 0.0)]
+
+
+def resolve_detected_types(
+    hash_value: str, min_confidence: float = 0.3
+) -> tuple[HashType, tuple[HashType, ...]]:
+    """Return ``(primary_type, possible_types)`` for auto detection.
+
+    When one type is clearly best, it is the primary and there are no alternatives.
+    When several are plausible, for example a 32-hex hash that could be MD5 or NTLM, the
+    primary is :data:`HashType.UNKNOWN` so the cracker auto-detects across every algorithm
+    (which includes NTLM), and ``possible_types`` lists the plausible ones for display and
+    for the verify path. This stops a 32-hex NTLM hash being cracked as MD5 only and
+    failing silently.
+    """
+    viable = tuple(
+        ht
+        for ht, confidence in identify_hash(hash_value)
+        if ht != HashType.UNKNOWN and confidence >= min_confidence
+    )
+    if len(viable) > 1:
+        return HashType.UNKNOWN, viable
+    if viable:
+        return viable[0], ()
+    return HashType.UNKNOWN, ()

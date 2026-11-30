@@ -9,9 +9,50 @@ from collections.abc import Iterator
 
 import httpx
 
-from smartcrack.models import LLMConfig, TargetProfile
+from smartcrack.models import ExpandedProfile, LLMConfig, TargetProfile
 
 logger = logging.getLogger(__name__)
+
+_MASK_DIGIT_TAILS = ("?d?d?d?d", "?d?d")
+
+
+def masks_from_profile(expanded: ExpandedProfile, limit: int = 16) -> list[str]:
+    """Deterministic hashcat masks (-a 3) for the brute-force numeric tail a wordlist misses.
+
+    For each likely base token (name or keyword) this emits ``<Token>?d?d?d?d`` and
+    ``<Token>?d?d``, so hashcat brute-forces every four- and two-digit ending on the GPU:
+    the years and PINs a curated number list cannot enumerate. It complements the ranked
+    wordlist rather than repeating it, and runs with ``-a 3``. No LLM; see
+    :func:`generate_ai_masks` for the LLM path.
+    """
+    style = (expanded.mutation_profile.capitalization_style or "").lower()
+
+    def _styled(token: str) -> str:
+        if style == "upper":
+            return token.upper()
+        if style == "lower":
+            return token.lower()
+        return token.capitalize()
+
+    forms: list[str] = []
+    for token in (*expanded.names, *expanded.keywords_direct, *expanded.keywords_cultural):
+        if not token or not token.isalnum():
+            continue  # a literal '?' or space would be a mask metacharacter
+        for form in (_styled(token), token.lower()):
+            if form not in forms:
+                forms.append(form)
+
+    masks: list[str] = []
+    seen: set[str] = set()
+    for tail in _MASK_DIGIT_TAILS:  # best tail (four digits) across all tokens first
+        for form in forms:
+            mask = f"{form}{tail}"
+            if mask not in seen:
+                seen.add(mask)
+                masks.append(mask)
+                if len(masks) >= limit:
+                    return masks
+    return masks
 
 _MASK_TOKEN = re.compile(r"\?([ludsa1-9])")
 _MAX_AI_MASKS = 10

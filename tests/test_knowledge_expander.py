@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from smartcrack.models import ExpandedProfile, LLMConfig, TargetProfile
+from smartcrack.models import CategoryWeights, ExpandedProfile, LLMConfig, TargetProfile
 
 
 SAMPLE_LLM_RESPONSE = {
@@ -96,6 +96,46 @@ class TestExpandProfile:
         assert mp.typical_length_range == (8, 14)
 
 
+class TestCategoryConfidence:
+    def test_confidence_maps_to_weights_clamped(self, tmp_path: Path) -> None:
+        from smartcrack.knowledge_expander import expand_profile
+
+        response = dict(SAMPLE_LLM_RESPONSE)
+        response["category_confidence"] = {
+            "names": 1.0,             # -> 3.0 (full confidence tops the band)
+            "keywords_cultural": 2.0,  # out of range -> clamped to 1.0 -> 3.0
+            "keywords_direct": "bad",  # non-numeric -> keeps the prior default (3.0)
+        }
+        with patch("httpx.post", return_value=_mock_response(json.dumps(response))):
+            result = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+
+        cw = result.category_weights
+        assert cw.names == 3.0
+        assert cw.keywords_cultural == 3.0  # clamped, not 6.0 and not the 2.0 default
+        assert cw.locale_slang == 0.5       # omitted -> prior default
+
+    def test_missing_confidence_keeps_priors(self, tmp_path: Path) -> None:
+        from smartcrack.knowledge_expander import expand_profile
+
+        with patch("httpx.post", return_value=_mock_response(json.dumps(SAMPLE_LLM_RESPONSE))):
+            result = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+
+        assert result.category_weights == CategoryWeights()
+
+    def test_weights_survive_cache_round_trip(self, tmp_path: Path) -> None:
+        from smartcrack.knowledge_expander import expand_profile
+
+        response = dict(SAMPLE_LLM_RESPONSE)
+        response["category_confidence"] = {"names": 0.5}  # -> 1.5
+        with patch("httpx.post", return_value=_mock_response(json.dumps(response))):
+            first = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+        with patch("httpx.post", side_effect=AssertionError("should not be called")):
+            second = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+
+        assert first.category_weights.names == 1.5
+        assert first.category_weights == second.category_weights
+
+
 class TestFallback:
     def test_timeout_returns_fallback(self, tmp_path: Path) -> None:
         from smartcrack.knowledge_expander import expand_profile
@@ -122,10 +162,41 @@ class TestFallback:
     def test_malformed_json_returns_fallback(self, tmp_path: Path) -> None:
         from smartcrack.knowledge_expander import expand_profile
 
-        with patch("httpx.post", return_value=_mock_response("not json at all {{{}")):
+        with patch("httpx.post", return_value=_mock_response("not json at all {{{}")) as post:
             result = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
 
         assert isinstance(result, ExpandedProfile)
+        assert "testuser" in result.names  # fallback, not a parsed expansion
+        assert post.call_count == 2  # re-sampled once before giving up
+
+    def test_malformed_json_is_resampled_then_parsed(self, tmp_path: Path) -> None:
+        """One bad JSON sample must not lose the word map: a fresh sample is tried before fallback."""
+        from smartcrack.knowledge_expander import expand_profile
+
+        bad = _mock_response('{"names": ["johnny" "missing comma"]}')  # 200, but unparseable
+        good = _mock_response(json.dumps(SAMPLE_LLM_RESPONSE))
+
+        with patch("httpx.post", side_effect=[bad, good]) as post:
+            result = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+
+        assert "gunners" in result.keywords_cultural  # real expansion, not the fallback
+        assert post.call_count == 2
+
+    def test_json_mode_rejected_retries_without_it(self, tmp_path: Path) -> None:
+        """A provider that rejects response_format gets a plain retry, not the weak fallback."""
+        from smartcrack.knowledge_expander import expand_profile
+
+        resp400 = MagicMock()
+        resp400.status_code = 400
+        error = httpx.HTTPStatusError("bad request", request=MagicMock(), response=resp400)
+        success = _mock_response(json.dumps(SAMPLE_LLM_RESPONSE))
+
+        with patch("httpx.post", side_effect=[error, success]) as post:
+            result = expand_profile(SAMPLE_PROFILE, SAMPLE_LLM_CONFIG, cache_dir=tmp_path)
+
+        assert "gunners" in result.keywords_cultural  # real expansion, not fallback
+        assert post.call_count == 2
+        assert "response_format" not in post.call_args_list[1].kwargs["json"]
 
     def test_fallback_extracts_dates_from_birthdate(self) -> None:
         from smartcrack.knowledge_expander import _fallback_expand
