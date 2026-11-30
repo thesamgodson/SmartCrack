@@ -16,6 +16,7 @@ import typer
 from rich.console import Console
 
 from smartcrack import __version__
+from smartcrack.bench.cli import bench_app
 from smartcrack.hash_id import identify_hash
 from smartcrack.models import HashType, LLMConfig, TargetProfile
 
@@ -25,8 +26,6 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
-
-from smartcrack.bench.cli import bench_app  # register after app is created
 
 app.add_typer(bench_app, name="bench")
 

@@ -28,11 +28,13 @@ def apply_hashcat_rule(rule_str: str, word: str) -> str:
             result = rule_str[i + 1] + result
             i += 2
         elif char == "T" and i + 1 < len(rule_str):
-            pos = int(rule_str[i + 1])
-            if pos < len(result):
-                chars = list(result)
-                chars[pos] = chars[pos].swapcase()
-                result = "".join(chars)
+            nxt = rule_str[i + 1]
+            if nxt in "0123456789":  # engine only computes single ASCII-digit positions (0-9)
+                pos = int(nxt)
+                if pos < len(result):
+                    chars = list(result)
+                    chars[pos] = chars[pos].swapcase()
+                    result = "".join(chars)
             i += 2
         else:
             i += 1

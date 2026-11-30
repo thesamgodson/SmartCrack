@@ -41,10 +41,14 @@ def char_classes(text: str) -> frozenset[str]:
     and ``other`` for alphabetic characters that are neither upper nor lower case (many CJK, Thai and
     other scripts). Classifying a caseless letter as its own category, not as ``special``, is what
     stops a candidate that meets the policy through that category from being wrongly pruned.
+
+    ``digit`` is base-10 ASCII 0-9 only, as a DC counts it. Python's ``str.isdigit()`` also matches
+    superscripts (``²``) and other scripts' numerals (``٣``), which a DC buckets as
+    non-alphanumeric (special); counting those as ``digit`` would drop a candidate a DC accepts.
     """
     found: set[str] = set()
     for ch in text:
-        if ch.isdigit():
+        if "0" <= ch <= "9":
             found.add("digit")
         elif ch.islower():
             found.add("lower")
@@ -121,7 +125,7 @@ class Policy:
                 return False
             has_lower = has_upper = has_digit = has_special = has_other = False
             for ch in candidate:
-                if ch.isdigit():
+                if "0" <= ch <= "9":
                     has_digit = True
                 elif ch.islower():
                     has_lower = True
@@ -222,7 +226,12 @@ def rule_is_resolvable(rule: str) -> bool:
         ch = rule[i]
         if ch in _RESOLVABLE_SIMPLE:
             i += 1
-        elif ch in "$^T" and i + 1 < len(rule):
+        elif ch in "$^" and i + 1 < len(rule):
+            i += 2
+        elif ch == "T" and i + 1 < len(rule) and rule[i + 1] in "0123456789":
+            # Toggle at a position apply_hashcat_rule can compute (single ASCII digit). hashcat
+            # also encodes positions 10-35 as A-Z, which the engine cannot compute, so TA..TZ are
+            # left unresolvable (kept in every sub-attack), never resolved via a crashing int('A').
             i += 2
         else:
             return False

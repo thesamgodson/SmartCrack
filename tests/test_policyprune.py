@@ -37,6 +37,14 @@ class TestCharClasses:
         assert char_classes("あ") == frozenset({"other"})
         assert char_classes("あ!") == frozenset({"other", "special"})
 
+    def test_unicode_digit_is_special_not_a_windows_digit(self) -> None:
+        # Windows counts only base-10 ASCII 0-9 as 'digit'. Python str.isdigit() also matches
+        # superscripts and other scripts' numerals, which a DC buckets as non-alphanumeric
+        # (special). Counting them as 'digit' would drop a candidate a DC accepts (a false prune).
+        assert char_classes("²") == frozenset({"special"})  # superscript two
+        assert char_classes("٣") == frozenset({"special"})  # Arabic-Indic digit three
+        assert char_classes("Abcdef1²") == frozenset({"upper", "lower", "digit", "special"})
+
 
 class TestParsePolicy:
     def test_explicit_classes(self) -> None:
@@ -90,6 +98,14 @@ class TestPolicySatisfiedBy:
         pol = parse_policy("8")
         assert pol.satisfied_by("\U0001f600" * 4)  # 4 code points = 8 UTF-16 code units
 
+    def test_unicode_digit_provides_special_so_candidate_is_kept(self) -> None:
+        # 'Abcdef1٣' is upper+lower+ASCII-digit+special (the Arabic-Indic numeral is special to a
+        # DC), so it satisfies 8:ulds and a DC accepts it. The pruner must not drop it. Before the
+        # ASCII-digit fix the numeral counted as 'digit', the candidate showed only 3 classes, and
+        # 8:ulds wrongly dropped it: a zero-loss break.
+        pol = parse_policy("8:ulds")
+        assert pol.satisfied_by("Abcdef1٣")
+
 
 class TestRuleIsResolvable:
     def test_stock_operators_resolve(self) -> None:
@@ -99,6 +115,26 @@ class TestRuleIsResolvable:
     def test_unsupported_operators_do_not(self) -> None:
         for rule in ("sa@", "i0X", "o1a", "@a", "*12"):
             assert not rule_is_resolvable(rule), rule
+
+    def test_toggle_with_non_digit_position_is_unresolvable(self) -> None:
+        # hashcat 'TA' toggles position 10 (A=10 in its position encoding); the engine only computes
+        # single ASCII-digit positions, so TA must be unresolvable (kept, never pruned), not resolved
+        # via int('A'), which used to crash the prune planner.
+        assert not rule_is_resolvable("TA")
+        assert rule_is_resolvable("T0")
+
+
+class TestToggleRuleSafety:
+    """Regression: a toggle-at-letter-position rule must never crash the prune path."""
+
+    def test_apply_toggle_letter_position_does_not_crash(self) -> None:
+        assert isinstance(apply_hashcat_rule("TA", "password"), str)
+
+    def test_prune_attack_keeps_unresolvable_toggle_without_crashing(self) -> None:
+        pol = parse_policy("6")
+        plan = prune_attack(["password"], ["TA", ":"], pol)
+        kept = {(w, r) for part in plan.partitions for w in part.words for r in part.rules}
+        assert ("password", "TA") in kept  # unresolvable -> kept, zero-loss
 
 
 def _brute_force_kept(base: list[str], rules: list[str], pol: Policy) -> set[tuple[str, str]]:

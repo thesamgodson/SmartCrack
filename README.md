@@ -1,6 +1,6 @@
 # SmartCrack
 
-A hashcat attack-planner for authorised work (pentest, red team, CTF). Its core move: prune a dict+rules attack to the target's enforced password policy, so on a slow or salted hash hashcat spends its GPU time only on candidates that could satisfy the policy, not the roughly 76% it makes impossible. SmartCrack plans the attack; hashcat runs it. It does not re-implement cracking.
+A hashcat attack-planner for authorised work (pentest, red team, CTF). Its core move: prune a dict+rules attack to the target's enforced password policy, so on a slow or salted hash hashcat spends its GPU time only on candidates that could satisfy the policy, not the large majority it makes impossible. SmartCrack plans the attack; hashcat runs it. It does not re-implement cracking.
 
 [![CI](https://github.com/thesamgodson/SmartCrack/actions/workflows/ci.yml/badge.svg)](https://github.com/thesamgodson/SmartCrack/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
@@ -16,7 +16,7 @@ On a slow or salted hash (bcrypt, NetNTLMv2, Kerberos, WPA, KeePass, Office) eve
 hashcat --stdout rockyou.txt -r dive.rule | smartcrack prune-filter --policy 8:3of4 | hashcat -m 3200 hashes.txt
 ```
 
-**Measured on real hardware.** Native `hashcat -a 0 base -r dive.rule` versus the pruned pipe, both run to exhaustion on real bcrypt (Apple M4 Max GPU): the pruned pipe hashes 81,520 candidates instead of 1,973,400 and finishes in **52s instead of 359s (about 7x faster), at the same GPU rate** (5882 vs 6139 H/s), zero in-policy cracks lost. Against hashcat's own `dive.rule` (98,676 rules), **91 to 97% of the keyspace** cannot satisfy a typical policy and is pruned. Because it drops only candidates it can PROVE violate the policy, the saving holds on the hard still-open remainder of an engagement, where learned-habit tricks collapse (`smartcrack bench policy --split difficulty` shows that collapse).
+**Measured on real hardware.** Native `hashcat -a 0 base -r dive.rule` versus the pruned pipe, both run to exhaustion on real bcrypt (Apple M4 Max GPU): the pruned pipe hashes 81,520 candidates instead of 1,973,400 and finishes in **52s instead of 359s (about 7x faster), at the same GPU rate** (5882 vs 6139 H/s), zero in-policy cracks lost. Against hashcat's own `dive.rule` (98,676 rules) expanded over lowercase dictionary base words, **91 to 97% of the keyspace** cannot satisfy a typical policy and is pruned (a raw wordlist whose lines already mix case, digits and symbols, like `Password1`, prunes a smaller share, because more of it already complies). Because it drops only candidates it can PROVE violate the policy, the saving holds on the hard still-open remainder of an engagement, where learned-habit tricks collapse (`smartcrack bench policy --split difficulty` shows that collapse).
 
 Zero-loss by construction: it decodes hashcat's `$HEX[...]` wrapper and counts the Windows five complexity categories and UTF-16 length as a domain controller does, so it never prunes a candidate a real DC would accept. Keep one unpruned pass for legacy and service accounts the policy does not govern. Honest prior art: `pw-inspector` (THC-Hydra) does the same length-and-class filter shape since ~2010; `prune-filter` is the version that gets `$HEX`, Unicode and the fifth category right. Full method, numbers and bounds in `src/smartcrack/bench/RESULTS.md`.
 
@@ -137,7 +137,7 @@ SmartCrack is for planning attacks on hashes you are authorised to crack: your o
 ## Development
 
 ```bash
-pytest                          # 372 tests
+pytest                          # 387 tests
 pytest --cov=src               # with coverage
 ruff check src/ tests/         # lint
 ```

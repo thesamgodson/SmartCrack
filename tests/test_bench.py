@@ -247,8 +247,6 @@ class TestBenchCLI:
         assert "recoverable" in result.stdout
 
     def test_ablation_command_runs_on_smoke_fixture(self) -> None:
-        from pathlib import Path
-
         from typer.testing import CliRunner
 
         from smartcrack.bench.coverage import _FIXTURES

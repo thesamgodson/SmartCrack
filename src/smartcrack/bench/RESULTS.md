@@ -60,14 +60,24 @@ hashcat generates every candidate (every operator resolved by hashcat, nothing r
 wrapper first, and counting the Windows five complexity categories and UTF-16 length as a domain
 controller does), and the survivors hash on the GPU.
 
-**Faithful pruned fraction** (hashcat `dive.rule`, 98,676 rules; 5,000 frequency-ordered rockyou base
-words = 493,350,000 candidates; counts from hashcat's own engine):
+**Faithful pruned fraction** (hashcat `dive.rule`, 98,676 rules; 5,000 frequency-ordered rockyou
+lowercase alpha base words = 493,350,000 candidates; counts from hashcat's own engine). These are
+single-class base forms (`base_wordlist`: lowercase, alphabetic), the way a dictionary attack seeds
+rules; the rules then add case, digits and symbols, and the policy prunes the ones that still fall
+short:
 
 | policy | candidates kept | pruned |
 |---|---|---|
 | len>=8, upper+lower+digit (`8:uld`) | 30,534,255 | 93.8% |
 | len>=8, 3 of the complexity categories (`8:3of4`) | 43,152,664 | 91.3% |
 | len>=8, upper+lower+digit+special (`8:ulds`) | 13,419,693 | 97.3% |
+
+This single-class base-word figure is the best case for pruning, and also the usual dictionary-attack
+seed, not a number an operator always sees. A raw wordlist piped straight in
+(`hashcat --stdout rockyou.txt -r dive.rule`, mixed-case lines, many already carrying two or three
+classes like `Password1` or `Summer2024`) prunes a smaller fraction, because more of the stream
+already complies. The saving is largest exactly where it is most wanted: a big dictionary of plain
+lowercase words against a strict policy on a slow hash.
 
 **Length versus class (what is genuinely the filter's contribution).** A fair challenge is that much
 of the prune is just length, which looks cheap. Decomposing the `8:3of4` cut on the same 493M
