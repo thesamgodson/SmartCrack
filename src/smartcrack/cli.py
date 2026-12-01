@@ -410,13 +410,18 @@ def prune(
     console.print(
         f"[green][+][/] pruned [bold]{plan.pruned_fraction:.1%}[/] of the keyspace "
         f"({plan.pruned_candidates:,} of {plan.full_candidates:,} candidates cannot satisfy the policy), "
-        f"zero in-policy cracks lost"
+        f"zero cracks lost among passwords set under this policy"
     )
     console.print(f"[green][+][/] {len(plan.partitions)} policy-compliant sub-attack(s) -> [bold]{out_dir}[/]")
     console.print("\n[bold]Run these, in order (most candidates first):[/]")
     for cmd in commands:
         console.print(f"  [cyan]{cmd}[/]")
-    console.print("[dim]then one unpruned pass for legacy/service accounts the policy does not govern.[/]")
+    console.print(
+        "[yellow]![/] [bold]This prunes to the policy you supplied.[/] A domain does not enforce "
+        "complexity retroactively, so passwords set under an older or laxer policy, and PSO, service "
+        "and machine accounts, can be below it. Treat the sub-attacks as ordering (run them first) and "
+        "run an unpruned pass for anything that may predate the policy, or you can silently miss its crack."
+    )
 
     mode_str = str(mode) if mode is not None else "<mode>"
     base_src = str(wordlist) if wordlist is not None else "<wordlist>"

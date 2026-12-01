@@ -43,9 +43,13 @@ in-policy rockyou password from a later, disjoint slice that the full attack rea
 Pruning is zero-loss by construction: a candidate is dropped only when the rule is one the engine
 executes exactly AND the candidate it produces provably violates the policy; a rule with an operator
 the engine cannot resolve is kept in every sub-attack. 76.4% fewer candidates is 76.4% less GPU time
-on a slow hash, for the same cracks. The only cracks at risk are legacy or service accounts the
-policy does not govern, so `prune` emits the compliant sub-attacks and tells you to run one unpruned
-pass for those.
+on a slow hash, for the same cracks. But the cracks at risk are every password set under a policy
+other than the one you supply: a domain does not enforce complexity retroactively, so anything set
+before a policy change, plus PSO, service and machine accounts, can be below the current policy and
+is often the fastest win. So treat pruning as ordering (run the compliant sub-attacks first) and run
+an unpruned pass for anything that may predate the policy, rather than discarding it. Note too that
+the `uld`/`ulds` rows model a policy that requires those exact classes (Linux pwquality style); a
+Windows target enforces N of 5 categories (`3of5`), accepts more, and so prunes less.
 
 ## Now measured on real hardware: full rule language, real bcrypt, real wall-clock
 
@@ -111,8 +115,10 @@ fuzzed with caseless and astral characters) to drop a candidate only when its de
 violates the policy.
 
 **Prior art, honestly.** The composition is not new: `pw-inspector` (THC-Hydra, ~2010) already filters
-a candidate stream by length and class (`pw-inspector -m 8 -c 3 -l -u -n`), so
-`hashcat --stdout ... | pw-inspector ...` is the same shape. What `prune-filter` adds is correctness
+a candidate stream by length and class (`pw-inspector -m 8 -c 3 -l -u -n`), and the hashcat-utils
+`len` + `req-include` pair piped from `hashcat --stdout` does the same in C, already in every
+operator's kit, so `hashcat --stdout ... | pw-inspector ...` (or `| len 8 32 | req-include ...`) is
+the same shape. What `prune-filter` adds is correctness
 that matters on a real engagement: it decodes hashcat's `$HEX[...]` wrapper (pw-inspector judges the
 literal `$HEX[...]` text and so mis-rates every hex-wrapped candidate), it counts the fifth Windows
 complexity category (caseless-alphabetic scripts) so it never prunes a candidate a real DC would
