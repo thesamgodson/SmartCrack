@@ -237,3 +237,59 @@ def prune(
         f"\n[bold green]edge:[/] the policy makes [bold]{proof.pruned_fraction:.1%}[/] of this attack "
         f"impossible; pruning it saves that GPU time and loses [bold]{proof.lost_cracks}[/] in-policy cracks."
     )
+
+
+@bench_app.command()
+def rules(
+    corpus: Path = typer.Option(..., "--corpus", help="Plaintext breach list (one password per line)"),
+    rules_file: Path = typer.Option(_STOCK_RULES, "--rules", help="Rule file to analyse (default: bundled stock.rule)"),
+    policy: str = typer.Option("8:ul", "--policy", help="Enforced policy with required classes, e.g. 8:ul"),
+    base_size: int = typer.Option(20_000, "--base-size", help="Base wordlist size (lowercase alpha words)", min=10),
+    target_start: int = typer.Option(200_000, "--target-start", help="First corpus line of the held-out target slice", min=0),
+    target_count: int = typer.Option(200_000, "--target-count", help="Size of the held-out target slice", min=1),
+    max_scan: int = typer.Option(600_000, "--max-scan", help="Max corpus lines to read", min=1000),
+) -> None:
+    """Prove static ruleset analysis: how many rules the policy makes provably useless for the base
+    wordlist, and that dropping them reaches the same held-out in-policy cracks. GPU-free, real data.
+    """
+    from smartcrack.bench.rulestatic import run_rulestatic_proof
+    from smartcrack.plugins.rule_parser import parse_rule_file
+    from smartcrack.policyprune import parse_policy
+
+    try:
+        pol = parse_policy(policy)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from None
+    if not pol.required:
+        console.print(
+            "[yellow]![/] static ruleset analysis drops on specific required classes; an NofM or "
+            "length-only policy drops nothing. Pass a policy like 8:ul."
+        )
+    rule_set = parse_rule_file(rules_file)
+    corpus_lines = corpus.read_text(encoding="latin-1").splitlines()[:max_scan]
+    if not rule_set or len(corpus_lines) < 1000:
+        console.print(f"[red]Not enough data: rules={len(rule_set)} corpus={len(corpus_lines)}.[/]")
+        raise typer.Exit(code=1)
+
+    proof = run_rulestatic_proof(
+        corpus_lines, rule_set, pol,
+        base_size=base_size, target_start=target_start, target_count=target_count,
+    )
+    console.print(
+        f"[bold]policy[/]={pol.label}  [bold]base[/]={proof.base_size}  "
+        f"[bold]profiles[/]={proof.profiles}  [bold]rules[/]={proof.rules_total}"
+    )
+    console.print(
+        f"  rules: kept={proof.rules_kept}  dropped={proof.rules_dropped}  "
+        f"[bold]dropped={proof.dropped_fraction:.1%}[/]"
+    )
+    console.print(
+        f"  in-policy cracks on held-out targets: full={proof.full_cracks}  kept={proof.kept_cracks}  "
+        f"[bold]lost={proof.lost_cracks}[/]"
+    )
+    console.print(
+        f"\n[bold green]edge:[/] the policy makes [bold]{proof.dropped_fraction:.1%}[/] of these rules "
+        f"provably useless for this wordlist; dropping them keeps hashcat native and loses "
+        f"[bold]{proof.lost_cracks}[/] in-policy cracks."
+    )

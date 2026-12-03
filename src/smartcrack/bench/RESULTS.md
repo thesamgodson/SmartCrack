@@ -132,10 +132,37 @@ pre-expanded dict there IS much slower than on-GPU rules (the amplifier matters 
 host feeding), so keep native `-a 0 -r` there; pruning is for slow or salted hashes. For a production
 run prefer materialising the survivors to a file (`... | prune-filter ... > survivors.txt`, then
 `hashcat -a 0 survivors.txt`) to keep `--restore`, progress and hash-removal. Run one unpruned pass
-for legacy, service and pre-policy accounts the policy does not govern. The genuinely novel next step
-is upstream: statically drop the rules whose output provably cannot satisfy the policy before
-expansion, keeping the GPU amplifier intact (see `docs/v2-plan.md`). The edge is a logical guarantee,
-now measured on real hardware, not a learned-habit estimate.
+for legacy, service and pre-policy accounts the policy does not govern. The upstream step (statically
+dropping rules before expansion, GPU amplifier intact) is built and measured next. The edge is a
+logical guarantee, now measured on real hardware, not a learned-habit estimate.
+
+## Static ruleset analysis: drop provably-useless rules, keep hashcat native (3 Dec 2026)
+
+`prune-filter` pipes candidates into hashcat from stdin, which gives up `--restore`, Markov ordering
+and the on-GPU rule amplifier. `prune-rules` instead shrinks the RULE FILE, so hashcat still runs
+`-a 0 wordlist -r pruned.rule` natively. It folds each rule's operators over a character-CLASS set
+(not concrete candidates) to over-approximate the classes the output can hold, and drops a rule only
+when a required class is unreachable for every base-word profile the wordlist contains (one pass over
+the list, no per-rule expansion). Sound by construction, and pinned by a brute-force cross-check
+(`tests/test_rulestatic.py`): over 10 policies and ~2,000 rules, no dropped rule satisfies for any
+base word in its universe.
+
+**Measured (GPU-free, bundled `data/100K.txt`, `smartcrack bench rules --policy 8:ul`).** Over a
+20,000-word lowercase base list (one class profile) under a policy that requires both an upper and a
+lowercase letter, the policy makes **64.4% of the 59-rule stock set (38 rules) provably useless** (an
+all-lowercase word can only gain an uppercase from a capitalizing rule, so every non-capitalizing
+rule is dead). The kept 21 rules still reach all **709** held-out in-policy cracks: **0 lost**. That
+is 64% of the rule-amplified keyspace never generated, with hashcat's native pipeline intact.
+
+**Honest scope (the CLI says this too).** It drops on CLASS requirements only. A length-only or
+`NofM` policy drops nothing, because an arbitrary base word already meets it. A class-HETEROGENEOUS
+base list drops little: the raw 100K list holds 15 class profiles, so some word already carries every
+class and almost every rule can satisfy `8:ul` for one of them (only `u` drops). The win is a
+class-specific policy over a class-homogeneous base list (a dictionary, a names list, a lowercased
+corpus); `prune-filter` covers the `NofM` and heterogeneous cases per-candidate, and the two compose:
+drop the dead rules here, run the survivors natively, add the stream filter on top if the policy is
+`NofM`. No GPU claim is made for this yet; the number is rules dropped and cracks preserved, both on
+real data.
 
 ---
 

@@ -83,11 +83,33 @@ turned the candidate-count claim into a measured hardware result and fixed a rea
   hashes); dive.rule prunes 91-97%; length 44% vs class-marginal 47% at 8:3of4. In `bench/RESULTS.md`.
 - [x] Prior art owned: `pw-inspector` (THC-Hydra, ~2010) does the length+class filter shape;
   `prune-filter`'s daylight is `$HEX` decode, Unicode/UTF-16, and the fifth Windows category.
-- [ ] Next (the genuinely novel planner edge): static ruleset analysis. Drop or deprioritise the rules
-  whose output provably cannot satisfy the policy BEFORE expansion (e.g. under min-len 8, rules that
-  only truncate; under a class requirement, rules that can never add it), then run hashcat natively on
-  the surviving rules with the GPU amplifier and `--restore` intact. Must stay sound (never drop a rule
-  that could ever help). Neither pw-inspector nor hashcat does this.
+- [x] Static ruleset analysis (the genuinely novel planner edge): `rulestatic.py`, `prune-rules`.
+  Drop the rules whose output provably cannot satisfy the policy BEFORE expansion, then run hashcat
+  natively on the survivors (`-a 0 wordlist -r pruned.rule`) with the GPU amplifier and `--restore`
+  intact, which `prune-filter` gives up. See the dated subsection below.
+
+### Static ruleset analysis (3 Dec 2026)
+
+`reachable_classes` folds a rule's operators over a character-CLASS set (not concrete strings),
+computing an over-approximation of the classes the output can hold; a rule is dropped only when a
+required class is unreachable for every base-word profile. With `--wordlist` the universe of base
+words is the set of class profiles that list actually contains (one O(words) pass, no per-rule
+expansion); with none it is every base word. Unresolvable rules are always kept. Soundness is pinned
+by a brute-force cross-check (`tests/test_rulestatic.py`): across 10 policies and ~2,000 rules, no
+dropped rule satisfies for any base word in its universe.
+
+- [x] `rulestatic.py`: `reachable_classes`, `wordlist_profiles`, `analyze_ruleset`, `StaticPlan`,
+  `write_kept_rules`. `prune-rules` command (auth-gated, run-logged). `bench rules` proof
+  (`bench/rulestatic.py`) with a held-out zero-loss check.
+- [x] Measured (GPU-free, bundled 100K list, `smartcrack bench rules --policy 8:ul`): on a
+  lowercase base wordlist (1 class profile) the policy makes **64.4% of the 59-rule stock set**
+  (38 rules) provably useless; the kept rules still reach all 709 held-out in-policy cracks, **0
+  lost**. In `bench/RESULTS.md`.
+- Honest scope, surfaced by the CLI: this drops on CLASS requirements only, so a length-only or
+  `NofM` policy drops nothing, and a class-HETEROGENEOUS breach list (rockyou, the bundled 100K
+  raw) drops little, because some word already carries every class. The win is a class-specific
+  policy over a class-homogeneous base list (a dictionary or names list); `prune-filter` covers the
+  `NofM` and heterogeneous cases per-candidate, and the two compose.
 
 **Deprecated and DELETED in the v2 rebuild (30 Nov 2026):** the Python crack loop as the product (`cracker`,
 `orchestrator`, the `smart`/`crack`/`batch` commands, `session`, `telemetry`), the 42 Python hashers

@@ -489,6 +489,115 @@ def prune_filter(
             pass
 
 
+@app.command(name="prune-rules")
+def prune_rules(
+    rules: Path = typer.Option(..., "--rules", "-r", help="Hashcat rule file to analyse (OneRule, dive, best64, ...)"),
+    policy: str = typer.Option(..., "--policy", help="Target's enforced policy: '<minlen>[:uld|:Nof4]', e.g. 8:ul"),
+    wordlist: Optional[Path] = typer.Option(None, "--wordlist", "-w", help="The wordlist you will run with -a 0, scanned once for its character-class profile (drops far more rules)"),
+    out_file: Path = typer.Option(Path("pruned.rule"), "--out-file", "-o", help="Where to write the surviving rule file"),
+    hash_file: str = typer.Option("hashes.txt", "--hash-file", help="Hash file name for the printed command"),
+    hash_type: str = typer.Option("", "--type", "-t", help="Hash type, to print the matching hashcat mode"),
+    hashcat_mode: Optional[int] = typer.Option(None, "--hashcat-mode", "-m", help="Hashcat mode number (overrides --type)"),
+    authorized: bool = typer.Option(False, "--authorized", envvar="SMARTCRACK_AUTHORIZED", help="Confirm you are authorised to test this target"),
+) -> None:
+    """Drop the rules that provably cannot satisfy the policy, then run hashcat natively on the rest.
+
+    Unlike `prune-filter` (which filters hashcat's candidate stream and so gives up `--restore`,
+    Markov ordering and the on-GPU rule amplifier), this shrinks the RULE FILE: hashcat still runs
+    `-a 0 wordlist -r pruned.rule` natively, just with fewer rules. Pass `--wordlist` and it scans
+    that list once for the character classes it holds, so for an all-lowercase list under a policy
+    that requires an uppercase (`8:ul`), every rule that cannot add one is dropped. Sound by
+    construction: a rule is removed only when no base word could make it satisfy the policy, and any
+    rule using operators it cannot resolve is kept. It drops on class requirements only, so an
+    `NofM` or length-only policy drops nothing here; use `prune-filter` for those.
+    """
+    _print_banner()
+
+    from smartcrack.authorization import assert_authorized
+
+    try:
+        assert_authorized(assume_yes=authorized, notify=lambda m: console.print(f"[yellow]{m}[/]"))
+    except PermissionError:
+        console.print("[red]Authorisation not confirmed. Aborting.[/]")
+        raise typer.Exit(code=1) from None
+
+    from smartcrack.plugins.rule_parser import parse_rule_file
+    from smartcrack.policyprune import parse_policy
+    from smartcrack.rulestatic import analyze_ruleset, wordlist_profiles, write_kept_rules
+
+    try:
+        pol = parse_policy(policy)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from None
+
+    rule_list = parse_rule_file(rules)
+    if not rule_list:
+        console.print(f"[red]No rules found in {rules}.[/]")
+        raise typer.Exit(code=1)
+
+    profiles = None
+    if wordlist is not None:
+        profiles = wordlist_profiles(
+            w.strip()
+            for w in wordlist.read_text(encoding="utf-8", errors="replace").splitlines()
+            if w.strip()
+        )
+
+    plan = analyze_ruleset(rule_list, pol, profiles=profiles)
+    write_kept_rules(plan, out_file)
+
+    console.print(f"\n[bold]Policy:[/] {pol.label}   [bold]rules:[/] {plan.rules_total}")
+    if plan.wordlist_aware:
+        console.print(f"[dim]wordlist-aware: {wordlist} holds {len(plan.profiles)} class profile(s).[/]")
+    else:
+        console.print(
+            "[dim]base-word-independent (no --wordlist): only rules that foreclose a required class "
+            "for every base word are dropped. Add --wordlist to drop the rules useless for your list.[/]"
+        )
+    if plan.unresolvable_kept:
+        console.print(
+            f"[dim]{plan.unresolvable_kept} rule(s) use operators this analyser cannot resolve; "
+            f"they are kept, so no crack is lost.[/]"
+        )
+
+    if plan.dropped:
+        console.print(
+            f"[green][+][/] dropped [bold]{plan.dropped_fraction:.1%}[/] of the rules "
+            f"({len(plan.dropped)} of {plan.rules_total}) as provably unable to satisfy the policy, "
+            f"[bold]{len(plan.kept)}[/] kept -> [bold]{out_file}[/]"
+        )
+    else:
+        reason = (
+            "an NofM or length-only policy drops nothing here (an arbitrary base word already meets "
+            "it); use prune-filter"
+            if not pol.required
+            else "no rule in this set is provably useless for this policy and wordlist"
+        )
+        console.print(f"[yellow]![/] no rules dropped: {reason}.")
+
+    mode = _resolve_hashcat_mode(hash_type, hashcat_mode)
+    mode_str = str(mode) if mode is not None else "<mode>"
+    base_src = str(wordlist) if wordlist is not None else "<wordlist>"
+    console.print("\n[bold]Run hashcat natively on the pruned rule file (amplifier and --restore intact):[/]")
+    console.print(f"  [cyan]hashcat -m {mode_str} -a 0 {hash_file} {base_src} -r {out_file}[/]")
+    console.print(
+        "[yellow]![/] [bold]This prunes to the policy you supplied.[/] A domain does not enforce "
+        "complexity retroactively, so run an unpruned pass for accounts that may predate the policy "
+        "(legacy, PSO, service, machine), or you can silently miss their crack."
+    )
+
+    from smartcrack.run_log import log_run
+
+    log_run({
+        "event": "prune-rules",
+        "policy": pol.label,
+        "rules": plan.rules_total,
+        "dropped": len(plan.dropped),
+        "wordlist_aware": plan.wordlist_aware,
+    })
+
+
 @app.command()
 def analyze(
     potfile: Path = typer.Option(..., "--potfile", "-p", help="Hashcat potfile path"),

@@ -22,6 +22,18 @@ Zero-loss against the policy you supply: it decodes hashcat's `$HEX[...]` wrappe
 
 `smartcrack prune` (the planner) prints this pipe for your rule file and policy, and also writes offline sub-attack files for environments without hashcat.
 
+### Or drop dead rules up front and keep hashcat native
+
+The streaming pipe reads candidates from stdin, so hashcat loses `--restore`, Markov ordering and its on-GPU rule amplifier. `smartcrack prune-rules` instead shrinks the rule file itself, so hashcat still runs a native `-a 0 wordlist -r pruned.rule` attack with the amplifier and restore intact. It reasons about each rule's output *classes* (not concrete candidates) and drops a rule only when no base word in your wordlist could make it satisfy the policy, so unlike the per-candidate filter it needs no expansion:
+
+```bash
+# Drop the rules that cannot satisfy an upper+lower policy for this (lowercase) wordlist, then run the rest
+smartcrack prune-rules -r dive.rule --policy 8:ul -w names.txt -o pruned.rule -t netntlmv2
+hashcat -m 5600 -a 0 hashes.txt names.txt -r pruned.rule
+```
+
+On a lowercase base list under `8:ul`, only capitalizing rules can ever add the required uppercase, so the rest are provably dead: on the bundled 100K list it drops **64% of a 59-rule stock set and loses zero in-policy cracks** (`smartcrack bench rules`, `src/smartcrack/bench/RESULTS.md`). Honest scope, which the command states: it drops on class requirements only, so a length-only or `NofM` policy drops nothing, and a class-mixed breach list (rockyou, the raw 100K) drops little because some word already carries every class. The big win is a class-specific policy over a class-homogeneous base list; `prune-filter` covers the rest, and the two compose.
+
 ## The profile side
 
 SmartCrack also builds a ranked, person-specific candidate stream for one target and hands the top-N to hashcat, so the GPU spends its guesses most-likely-first. It:
@@ -40,7 +52,7 @@ Honest about the edge: for *famous* cultural tokens it is small, because breach 
 
 ## Features
 
-- **Policy keyspace pruning**: prune a dict+rules attack to the target's enforced policy, zero-loss against that policy, so a slow or salted hash wastes no GPU time on policy-impossible candidates (`prune`).
+- **Policy keyspace pruning**: prune a dict+rules attack to the target's enforced policy, zero-loss against that policy, so a slow or salted hash wastes no GPU time on policy-impossible candidates. Filter the candidate stream (`prune-filter`), or statically drop the rules that provably cannot satisfy the policy and keep hashcat's native pipeline (`prune-rules`).
 - **Ranked candidate engine**: token, number, separator, suffix and case variants, scored most-likely-first and capped to a top-N for hashcat (guesses-to-crack, not raw volume).
 - **Knowledge expansion**: one Gemini/OpenAI call extracts cultural and person-specific tokens, cached to disk, with a confidence weight per category that feeds the ranker.
 - **Org-rule and report compiler**: turn an engagement's cracks into a ranked hashcat `.rule` file, a `.hcmask`, and an org base-token list for the writeup (`compile`).
